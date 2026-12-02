@@ -158,6 +158,10 @@ Public Class TaskBuilder : Implements ITaskDriver
         Dim target As Object = Nothing
         Dim args As Object() = Nothing
 
+        ' register the assembly resolve fallback before load the target task
+        ' assembly module for avoid the assembly missing error on ubuntu linux
+        Call AssemblyProbe.RegisterAssemblyResolver(options.LibPath)
+
         Try
             Dim i As New Value(Of Integer)
 
@@ -239,12 +243,17 @@ Public Class TaskBuilder : Implements ITaskDriver
         If stream.IsNothing Then
             ' 20210516 object value is nothing?
             Return Nothing
-        Else
+        ElseIf SlaveTask.IsSocketRef(stream) Then
+            ' the legacy mode: the parameter value is saved in a temp file
+            ' which is referenced by the SocketRef object
             Dim socket As SocketRef = SocketRef.GetSocket(stream)
 
             Using buffer As ObjectStream = socket.Open
                 Return FromStream(buffer)
             End Using
+        Else
+            ' the inline payload mode
+            Return FromStream(stream)
         End If
     End Function
 
@@ -255,9 +264,19 @@ Public Class TaskBuilder : Implements ITaskDriver
     End Function
 
     Private Sub PostFinished(result As Object, protocol As Protocols)
-        Dim socket As SocketRef = SocketRef.WriteBuffer(result, emit, inline:=options.IsInlinePayload, maxInlineBytes:=options.MaxInlineBytes)
+        Dim buf As ObjectStream
 
-        Using buf As ObjectStream = emit.handleSerialize(socket)
+        If options.IsInlinePayload Then
+            ' transfer the computation result data inside the protocol frame
+            ' directly for the distributed compute node
+            buf = emit.handleSerialize(result)
+        Else
+            Dim socket As SocketRef = SocketRef.WriteBuffer(result, emit)
+
+            buf = emit.handleSerialize(socket)
+        End If
+
+        Using buf
             Dim request As New RequestStream(
                 protocolCategory:=IPCSocket.Protocol,
                 protocol:=protocol,

@@ -57,7 +57,9 @@
 
 #End Region
 
+Imports System.ComponentModel
 Imports System.Runtime.CompilerServices
+Imports Darwinism.HPC.Parallel
 Imports Darwinism.HPC.Parallel.ThreadTask
 Imports Microsoft.VisualBasic.ApplicationServices
 Imports Microsoft.VisualBasic.CommandLine
@@ -79,14 +81,39 @@ Module Program
     ''' <param name="args"></param>
     ''' <returns></returns>
     <ExportAPI("/parallel")>
-    <Usage("--port <port_number> [--master <master_node_ipaddress, default=""localhost""> --timeout <default=15> --verbose]")>
+    <Usage("--port <port_number> [--ipc <pipe|socket, default=auto> --master <master_node_ipaddress, default=""localhost""> --timeout <default=15> --libpath <assembly_dir> --inline --verbose]")>
+    <Description("run a parallel computing task which is dispatched by the master node. the stdio pipe transport is used by default for the local machine.")>
     Public Function runParallel(args As CommandLine) As Integer
         Dim port As Integer = args <= "--port"
         Dim master As String = args("--master") Or "localhost"
         Dim timeout As Double = args("--timeout") Or 15.0
         Dim verbose As Boolean = args("--verbose")
+        Dim libpath As String = args("--libpath")
 
-        Return Host.Solve(master, port, timeout:=timeout, verbose:=verbose)
+        If libpath.StringEmpty Then
+            libpath = Nothing
+        End If
+
+        Dim transport As TransportKind = IpcOptions.ParseTransport(args("--ipc"))
+        Dim inlinePayload As Boolean = args("--inline")
+
+        If transport = TransportKind.Auto Then
+            ' backward compatible: the old commandline version contains the 
+            ' ``--port`` parameter which means the tcp socket transport
+            transport = If(port > 0, TransportKind.Tcp, TransportKind.Pipe)
+        End If
+
+        Dim options As New IpcOptions With {
+            .Transport = transport,
+            .MasterHost = master,
+            .Port = port,
+            .TimeoutMs = timeout * 1000,
+            .LibPath = libpath,
+            .InlinePayload = inlinePayload,
+            .Verbose = verbose
+        }
+
+        Return Host.Solve(options)
     End Function
 
     Private Function showHelp() As Integer

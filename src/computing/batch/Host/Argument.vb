@@ -1,61 +1,4 @@
-﻿#Region "Microsoft.VisualBasic::cb19198829a8994b13d21e8681cdbe5c, src\computing\batch\Host\Argument.vb"
-
-    ' Author:
-    ' 
-    '       asuka (amethyst.asuka@gcmodeller.org)
-    '       xie (genetics@smrucc.org)
-    '       xieguigang (xie.guigang@live.com)
-    ' 
-    ' Copyright (c) 2018 GPL3 Licensed
-    ' 
-    ' 
-    ' GNU GENERAL PUBLIC LICENSE (GPL3)
-    ' 
-    ' 
-    ' This program is free software: you can redistribute it and/or modify
-    ' it under the terms of the GNU General Public License as published by
-    ' the Free Software Foundation, either version 3 of the License, or
-    ' (at your option) any later version.
-    ' 
-    ' This program is distributed in the hope that it will be useful,
-    ' but WITHOUT ANY WARRANTY; without even the implied warranty of
-    ' MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-    ' GNU General Public License for more details.
-    ' 
-    ' You should have received a copy of the GNU General Public License
-    ' along with this program. If not, see <http://www.gnu.org/licenses/>.
-
-
-
-    ' /********************************************************************************/
-
-    ' Summaries:
-
-
-    ' Code Statistics:
-
-    '   Total Lines: 51
-    '    Code Lines: 36 (70.59%)
-    ' Comment Lines: 7 (13.73%)
-    '    - Xml Docs: 100.00%
-    ' 
-    '   Blank Lines: 8 (15.69%)
-    '     File Size: 1.73 KB
-
-
-    ' Class Argument
-    ' 
-    '     Properties: debugPort, emit, ignoreError, libpath, n_threads
-    '                 thread_interval, verbose
-    ' 
-    '     Constructor: (+2 Overloads) Sub New
-    '     Function: Copy, CreateHost, ToString
-    ' 
-    ' /********************************************************************************/
-
-#End Region
-
-Imports System.Runtime.CompilerServices
+﻿Imports System.Runtime.CompilerServices
 Imports Darwinism.HPC.Parallel
 Imports Darwinism.HPC.Parallel.IpcStream
 Imports Microsoft.VisualBasic.MIME.application.json
@@ -79,6 +22,28 @@ Public Class Argument
     Public Property libpath As String = Nothing
     Public Property emit As StreamEmit = Nothing
 
+    ''' <summary>
+    ''' the data transport type between the master node and the slave node.
+    ''' the stdio pipe transport is used by default for the local machine.
+    ''' </summary>
+    Public Property Transport As TransportKind = TransportKind.Auto
+
+    ''' <summary>
+    ''' the host address of the master node. the ``localhost`` means the current
+    ''' machine, and the another value will switch the transport into the 
+    ''' distributed tcp mode.
+    ''' </summary>
+    Public Property MasterHost As String = "localhost"
+
+    ''' <summary>
+    ''' transfer the parameter value and the computation result as the payload
+    ''' data inside the protocol frame directly.
+    ''' </summary>
+    Public Property InlinePayload As Boolean = False
+
+    Public Property MaxInlineBytes As Long = 512L * 1024 * 1024
+    Public Property MaxAttempts As Integer = 3
+
     Sub New()
     End Sub
 
@@ -86,6 +51,21 @@ Public Class Argument
     Sub New(n_threads As Integer)
         Me.n_threads = n_threads
     End Sub
+
+    ''' <summary>
+    ''' the inline payload mode is required for the distributed compute node which
+    ''' is running on another physical machine.
+    ''' </summary>
+    ''' <returns></returns>
+    Public ReadOnly Property IsInline As Boolean
+        Get
+            If InlinePayload Then
+                Return True
+            End If
+
+            Return Not New IpcOptions With {.MasterHost = MasterHost}.IsLocalMaster
+        End Get
+    End Property
 
     <MethodImpl(MethodImplOptions.AggressiveInlining)>
     Public Overrides Function ToString() As String
@@ -100,9 +80,20 @@ Public Class Argument
     <MethodImpl(MethodImplOptions.AggressiveInlining)>
     Public Function CreateHost() As SlaveTask
         Call options.SetVerbose(verbose)
-        Return Host.CreateSlave(debugPort,
-                                ignoreError:=ignoreError,
-                                libpath:=libpath)
+
+        Dim slave As SlaveTask = Host.CreateSlave(
+            debugPort:=debugPort,
+            ignoreError:=ignoreError,
+            libpath:=libpath,
+            transport:=Transport,
+            master:=MasterHost,
+            inline:=InlinePayload
+        )
+
+        slave.TransportOptions.MaxAttempts = MaxAttempts
+        slave.TransportOptions.MaxInlineBytes = MaxInlineBytes
+
+        Return slave
     End Function
 
 End Class

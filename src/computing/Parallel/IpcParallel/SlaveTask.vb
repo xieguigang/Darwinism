@@ -104,22 +104,50 @@ Public Class SlaveTask
 
     Friend Shared Function GetValueFromStream(buf As Stream, type As Type, streamBuf As StreamEmit) As Object
         Dim obj As New ObjectStream(buf)
-        Dim socket As SocketRef = SocketRef.GetSocket(obj)
 
-        obj = socket.Open
+        If IsSocketRef(obj) Then
+            ' the legacy mode: the object data is saved in a temp file which is
+            ' referenced by the SocketRef object
+            Dim socket As SocketRef = SocketRef.GetSocket(obj)
+
+            obj = socket.Open
+        End If
+
+        If obj.IsNothing Then
+            Return Nothing
+        End If
 
         Using file As MemoryStream = obj.openMemoryBuffer
             Return streamBuf.handleCreate(file, type, obj.method)
         End Using
     End Function
 
+    ''' <summary>
+    ''' is the object stream data is a <see cref="SocketRef"/> object?
+    ''' </summary>
+    ''' <param name="obj"></param>
+    ''' <returns></returns>
+    Friend Shared Function IsSocketRef(obj As ObjectStream) As Boolean
+        If obj Is Nothing OrElse obj.IsNothing Then
+            Return False
+        Else
+            Return String.Equals(obj.type.fullName, GetType(SocketRef).FullName, StringComparison.Ordinal)
+        End If
+    End Function
+
     Private Function handleGET(param As Object, i As Integer, debugCode As Integer) As ObjectStream
-        Dim socket As SocketRef = SocketRef.WriteBuffer(
-            param,
-            streamBuf,
-            inline:=TransportOptions.IsInlinePayload,
-            maxInlineBytes:=TransportOptions.MaxInlineBytes
-        )
+        If TransportOptions.IsInlinePayload Then
+            ' the inline payload mode: the object data is embedded inside the
+            ' protocol frame directly, no temp file is required, so that it is
+            ' works for the distributed compute node on another physical machine
+            If options.Verbose Then
+                Call VBDebugger.EchoLine($"[{debugCode.ToHexString}] get argument[{i + 1}] => inline")
+            End If
+
+            Return streamBuf.handleSerialize(param)
+        End If
+
+        Dim socket As SocketRef = SocketRef.WriteBuffer(param, streamBuf)
 
         If options.Verbose Then
             Call VBDebugger.EchoLine($"[{debugCode.ToHexString}] get argument[{i + 1}] => {socket}")

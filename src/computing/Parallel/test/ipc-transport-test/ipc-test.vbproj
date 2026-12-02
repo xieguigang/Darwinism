@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>ipc_test</RootNamespace>
+    <TargetFramework>net10.0</TargetFramework>
+    <StartupObject>ipc_test.Program</StartupObject>
+    <OptionStrict>Off</OptionStrict>
+    <Title>Darwinism IPC Transport Test</Title>
+    <Authors>xieguigang</Authors>
+    <Product>Darwinism HPC</Product>
+    <Description>Test the stdio pipe and the tcp socket transport of the Darwinism IPC parallel computing framework, and then generates the test report via DebugAudit.</Description>
+    <Platforms>AnyCPU;x64</Platforms>
+    <Configurations>Debug;Release</Configurations>
+    <GenerateDocumentationFile>False</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\..\..\sciBASIC#\Microsoft.VisualBasic.Core\src\Core.vbproj" />
+    <ProjectReference Include="..\..\..\..\..\sciBASIC#\mime\application%json\JSON-netcore5.vbproj" />
+    <ProjectReference Include="..\..\..\networking\networking.vbproj" />
+    <ProjectReference Include="..\..\batch\batch.vbproj" />
+    <ProjectReference Include="..\parallel-netcore5.vbproj" />
+  </ItemGroup>
+
+</Project>

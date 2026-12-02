@@ -134,11 +134,76 @@ Public Module AssemblyProbe
                                 Optional masterFilepath As String = Nothing,
                                 Optional libPath As String = Nothing) As Type
 
+        If info Is Nothing Then
+            Return Nothing
+        End If
+
         Dim probe As String() = GetProbePaths(If(masterFilepath.StringEmpty, info.assembly, masterFilepath), libPath)
         Dim local As TypeInfo = localize(info)
+        Dim dllName As String = local.assembly.FileName
         Dim type As Type = Nothing
         Dim getException As Exception = Nothing
+        Dim errors As New List(Of Exception)
 
+        ' 1. search the type from the already loaded assembly modules first.
+        ' this is important for avoid the duplicated assembly loading context
+        ' problem: a assembly module which is loaded via Assembly.LoadFile from
+        ' a another file path will has a different type identity.
+        type = findLoadedType(local.fullName, dllName)
+
+        If type IsNot Nothing Then
+            Return type
+        End If
+
+        ' 2. probe the assembly module file from the local machine directories
+        Dim candidates As New List(Of String)
+
+        If local.assembly.FileExists Then
+            Call candidates.Add(local.assembly.GetFullPath)
+        End If
+
+        For Each dir As String In probe
+            Call candidates.Add($"{dir}/{dllName}")
+        Next
+
+        For Each file As String In candidates
+            If Not file.FileExists Then
+                Continue For
+            End If
+
+            Try
+                Dim assm As Assembly = Assembly.LoadFrom(file.GetFullPath)
+
+                type = assm.GetType(local.fullName)
+
+                If type IsNot Nothing Then
+                    If Not local.reference.StringEmpty AndAlso assm.FullName <> local.reference Then
+                        Call $"load assembly ``{file}`` with a different identity: {assm.FullName} <> {local.reference}".Warning
+                    End If
+
+                    Return type
+                End If
+            Catch ex As Exception
+                Call errors.Add(ex)
+            End Try
+        Next
+
+        ' 3. load the assembly module via its full assembly name reference
+        If Not local.reference.StringEmpty Then
+            Try
+                Dim assm As Assembly = Assembly.Load(local.reference)
+
+                type = assm.GetType(local.fullName)
+
+                If type IsNot Nothing Then
+                    Return type
+                End If
+            Catch ex As Exception
+                Call errors.Add(ex)
+            End Try
+        End If
+
+        ' 4. fallback to the .net clr reflection api of the type information
         Try
             type = local.GetType(knownFirst:=True, throwEx:=False, getException:=getException, searchPath:=probe)
         Catch ex As Exception
@@ -149,63 +214,59 @@ Public Module AssemblyProbe
             Return type
         End If
 
-        ' fallback 1: load the assembly module via its full assembly name reference
-        If Not info.reference.StringEmpty Then
-            Try
-                Dim assm As Assembly = Assembly.Load(info.reference)
-
-                type = assm.GetType(info.fullName)
-
-                If type IsNot Nothing Then
-                    Return type
-                End If
-            Catch ex As Exception
-                getException = ex
-            End Try
-        End If
-
-        ' fallback 2: search the type inside the already loaded assembly modules
-        Dim dllName As String = local.assembly.FileName
-
-        For Each assm As Assembly In AppDomain.CurrentDomain.GetAssemblies()
-            If assm.IsDynamic Then
-                Continue For
-            End If
-
-            If String.Equals(assm.Location.FileName, dllName, StringComparison.OrdinalIgnoreCase) Then
-                type = assm.GetType(info.fullName)
-
-                If type IsNot Nothing Then
-                    Return type
-                End If
-            End If
-        Next
-
-        ' fallback 3: searching the type in all of the loaded assembly modules
-        For Each assm As Assembly In AppDomain.CurrentDomain.GetAssemblies()
-            If assm.IsDynamic Then
-                Continue For
-            End If
-
-            Try
-                type = assm.GetType(info.fullName)
-            Catch ex As Exception
-                type = Nothing
-            End Try
-
-            If type IsNot Nothing Then
-                Return type
-            End If
-        Next
-
         Dim message As String = $"unable to resolve the type ``{info}`` from the assembly module ``{local.assembly}``! " &
             $"probed directories: {probe.JoinBy("; ")}."
 
         If getException IsNot Nothing Then
-            Throw New DllNotFoundException(message, getException)
+            Call errors.Add(getException)
+        End If
+
+        If errors.Count > 0 Then
+            Throw New DllNotFoundException(message, New AggregateException(errors))
         Else
             Throw New DllNotFoundException(message)
         End If
+    End Function
+
+    ''' <summary>
+    ''' find the target type from the already loaded assembly modules.
+    ''' </summary>
+    ''' <param name="fullName"></param>
+    ''' <param name="dllName"></param>
+    ''' <returns></returns>
+    Private Function findLoadedType(fullName As String, dllName As String) As Type
+        Dim moduleName As String = dllName.BaseName
+
+        For Each assm As Assembly In AppDomain.CurrentDomain.GetAssemblies()
+            If assm.IsDynamic Then
+                Continue For
+            End If
+
+            Dim hit As Boolean = dllName.StringEmpty
+
+            If Not hit Then
+                Dim name As AssemblyName = assm.GetName
+
+                hit = String.Equals(assm.Location.FileName, dllName, StringComparison.OrdinalIgnoreCase) OrElse
+                    String.Equals(name.Name, moduleName, StringComparison.OrdinalIgnoreCase)
+            End If
+
+            If Not hit Then
+                Continue For
+            End If
+
+            Try
+                Dim type As Type = assm.GetType(fullName)
+
+                If type IsNot Nothing Then
+                    Return type
+                End If
+            Catch ex As Exception
+                ' try the next assembly module
+            End Try
+        Next
+
+        Return Nothing
     End Function
 
     Private ReadOnly _resolverSync As New Object
