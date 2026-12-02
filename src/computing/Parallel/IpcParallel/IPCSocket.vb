@@ -1,65 +1,4 @@
-﻿#Region "Microsoft.VisualBasic::7e4f86546d30c8214f26fbaaeb652b62, src\computing\Parallel\IpcParallel\IPCSocket.vb"
-
-    ' Author:
-    ' 
-    '       asuka (amethyst.asuka@gcmodeller.org)
-    '       xie (genetics@smrucc.org)
-    '       xieguigang (xie.guigang@live.com)
-    ' 
-    ' Copyright (c) 2018 GPL3 Licensed
-    ' 
-    ' 
-    ' GNU GENERAL PUBLIC LICENSE (GPL3)
-    ' 
-    ' 
-    ' This program is free software: you can redistribute it and/or modify
-    ' it under the terms of the GNU General Public License as published by
-    ' the Free Software Foundation, either version 3 of the License, or
-    ' (at your option) any later version.
-    ' 
-    ' This program is distributed in the hope that it will be useful,
-    ' but WITHOUT ANY WARRANTY; without even the implied warranty of
-    ' MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-    ' GNU General Public License for more details.
-    ' 
-    ' You should have received a copy of the GNU General Public License
-    ' along with this program. If not, see <http://www.gnu.org/licenses/>.
-
-
-
-    ' /********************************************************************************/
-
-    ' Summaries:
-
-
-    ' Code Statistics:
-
-    '   Total Lines: 201
-    '    Code Lines: 122 (60.70%)
-    ' Comment Lines: 52 (25.87%)
-    '    - Xml Docs: 90.38%
-    ' 
-    '   Blank Lines: 27 (13.43%)
-    '     File Size: 7.56 KB
-
-
-    ' Class IPCSocket
-    ' 
-    '     Properties: handleGetArgument, handlePOSTResult, handleSetResult, host, HostPort
-    '                 nargs, Protocol, result, socketExitCode
-    ' 
-    '     Constructor: (+1 Overloads) Sub New
-    ' 
-    '     Function: GetArgumentByIndex, GetArgumentNumber, GetFirstAvailablePort, GetLastError, GetTask
-    '               PostError, PostResult, PostStart, Run
-    ' 
-    '     Sub: [Stop]
-    ' 
-    ' /********************************************************************************/
-
-#End Region
-
-Imports System.IO
+﻿Imports System.IO
 Imports System.Text
 Imports System.Threading
 Imports Darwinism.Centos
@@ -71,7 +10,6 @@ Imports Microsoft.VisualBasic.ComponentModel
 Imports Microsoft.VisualBasic.ComponentModel.Collection
 Imports Microsoft.VisualBasic.Net.Tcp
 Imports Microsoft.VisualBasic.Parallel
-Imports Microsoft.VisualBasic.Serialization.JSON
 Imports options = Darwinism.HPC.Parallel.Extensions
 Imports randf = Microsoft.VisualBasic.Math.RandomExtensions
 
@@ -86,20 +24,51 @@ Public Class IPCSocket : Implements ITaskDriver
     ReadOnly socket As TcpServicesSocket
     ReadOnly target As IDelegate
 
+    ''' <summary>
+    ''' the transport independent protocol dispatcher which is shared with the 
+    ''' stdio pipe transport.
+    ''' </summary>
+    Public ReadOnly Property Dispatcher As ParallelTaskHost
+
     Public ReadOnly Property HostPort As Integer
         Get
             Return socket.LocalPort
         End Get
     End Property
 
-    Public ReadOnly Property result As Object = Nothing
+    Public ReadOnly Property result As Object
+        Get
+            Return Dispatcher.result
+        End Get
+    End Property
 
     Public Property handlePOSTResult As Func(Of Stream, IPCSocket, Object)
     Public Property nargs As Integer
-    Public Property handleGetArgument As Func(Of Integer, IPCSocket, ObjectStream)
-    Public Property host As SlaveTask
+        Get
+            Return Dispatcher.nargs
+        End Get
+        Set(value As Integer)
+            Dispatcher.nargs = value
+        End Set
+    End Property
 
-    Public ReadOnly Property handleSetResult As Boolean = False
+    Public Property handleGetArgument As Func(Of Integer, IPCSocket, ObjectStream)
+
+    Public Property host As SlaveTask
+        Get
+            Return Dispatcher.host
+        End Get
+        Set(value As SlaveTask)
+            Dispatcher.host = value
+        End Set
+    End Property
+
+    Public ReadOnly Property handleSetResult As Boolean
+        Get
+            Return Dispatcher.handleSetResult
+        End Get
+    End Property
+
     ''' <summary>
     ''' error code of <see cref="TcpServicesSocket.Run()"/>
     ''' </summary>
@@ -110,10 +79,13 @@ Public Class IPCSocket : Implements ITaskDriver
         Me.socket = New TcpServicesSocket(If(debug, GetFirstAvailablePort()), debug:=Verbose OrElse Not debug Is Nothing) With {
             .KeepsAlive = False
         }
-        Me.socket.ResponseHandler = AddressOf New ProtocolHandler(Me).HandleRequest
+        Me.Dispatcher = New ParallelTaskHost With {
+            .target = target,
+            .handlePOSTResult = Function(buf, host) Me.handlePOSTResult(buf, Me),
+            .handleGetArgument = Function(i, host) Me.handleGetArgument(i, Me)
+        }
+        Me.socket.ResponseHandler = AddressOf New ProtocolHandler(Dispatcher).HandleRequest
         Me.target = target
-        Me.result = Nothing
-        Me.handleSetResult = False
     End Sub
 
     Public Shared Function GetFirstAvailablePort(Optional delay As Integer = 1000) As Integer
@@ -213,11 +185,7 @@ Public Class IPCSocket : Implements ITaskDriver
     ''' <returns></returns>
     <Protocol(Protocols.GetTask)>
     Public Function GetTask(request As RequestStream, remoteAddress As System.Net.IPEndPoint) As BufferPipe
-        If options.Verbose Then
-            Call VBDebugger.EchoLine($"[{GetHashCode.ToHexString}] get parallel task entry.")
-        End If
-
-        Return New DataPipe(Encoding.UTF8.GetBytes(target.GetJson))
+        Return Dispatcher.GetTask(request, remoteAddress)
     End Function
 
     ''' <summary>
@@ -228,11 +196,7 @@ Public Class IPCSocket : Implements ITaskDriver
     ''' <returns></returns>
     <Protocol(Protocols.GetArgumentByIndex)>
     Public Function GetArgumentByIndex(request As RequestStream, remoteAddress As System.Net.IPEndPoint) As BufferPipe
-        Dim i As Integer = BitConverter.ToInt32(request.ChunkBuffer, Scan0)
-
-        Using buf As ObjectStream = _handleGetArgument(i, Me)
-            Return New DataPipe(buf)
-        End Using
+        Return Dispatcher.GetArgumentByIndex(request, remoteAddress)
     End Function
 
     ''' <summary>
@@ -243,11 +207,7 @@ Public Class IPCSocket : Implements ITaskDriver
     ''' <returns></returns>
     <Protocol(Protocols.PostStart)>
     Public Function PostStart(request As RequestStream, remoteAddress As System.Net.IPEndPoint) As BufferPipe
-        If options.Verbose Then
-            Call VBDebugger.EchoLine($"[{GetHashCode.ToHexString}] started!")
-        End If
-
-        Return New DataPipe(Encoding.UTF8.GetBytes("OK!"))
+        Return Dispatcher.PostStart(request, remoteAddress)
     End Function
 
     ''' <summary>
@@ -258,7 +218,7 @@ Public Class IPCSocket : Implements ITaskDriver
     ''' <returns></returns>
     <Protocol(Protocols.GetArgumentNumber)>
     Public Function GetArgumentNumber(request As RequestStream, remoteAddress As System.Net.IPEndPoint) As BufferPipe
-        Return New DataPipe(BitConverter.GetBytes(nargs))
+        Return Dispatcher.GetArgumentNumber(request, remoteAddress)
     End Function
 
     ''' <summary>
@@ -269,12 +229,7 @@ Public Class IPCSocket : Implements ITaskDriver
     ''' <returns></returns>
     <Protocol(Protocols.PostError)>
     Public Function PostError(request As RequestStream, remoteAddress As System.Net.IPEndPoint) As BufferPipe
-        Using ms As New MemoryStream(request.ChunkBuffer)
-            _result = DirectCast(SlaveTask.GetValueFromStream(ms, GetType(IPCError), host.streamBuf), IPCError)
-            _handleSetResult = True
-        End Using
-
-        Return New DataPipe(Encoding.ASCII.GetBytes("OK!"))
+        Return Dispatcher.PostError(request, remoteAddress)
     End Function
 
     ''' <summary>
@@ -285,11 +240,6 @@ Public Class IPCSocket : Implements ITaskDriver
     ''' <returns></returns>
     <Protocol(Protocols.PostResult)>
     Public Function PostResult(request As RequestStream, remoteAddress As System.Net.IPEndPoint) As BufferPipe
-        Using ms As New MemoryStream(request.ChunkBuffer)
-            _result = _handlePOSTResult(ms, Me)
-            _handleSetResult = True
-        End Using
-
-        Return New DataPipe(Encoding.ASCII.GetBytes("OK!"))
+        Return Dispatcher.PostResult(request, remoteAddress)
     End Function
 End Class

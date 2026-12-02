@@ -242,9 +242,13 @@ Namespace Tcp
 
         ''' <summary>
         ''' 最底层的消息发送函数
+        ''' 
+        ''' the response data of the server may be splitted into multiple tcp segments, 
+        ''' so this function will accumulate the received data segments until a complete 
+        ''' protocol frame is received. (fix of the large data package truncation bug)
         ''' </summary>
         ''' <param name="message"></param>
-        ''' <returns></returns>
+        ''' <returns>the raw data of the complete response frame.</returns>
         Public Function SendMessage(message As Byte()) As Byte()
             Dim socket As New SimpleTcpClient(remoteHost, port)
             Dim buffer As New DataReceived
@@ -269,23 +273,83 @@ Namespace Tcp
             socket.ConnectWithRetries(5000)
             socket.Send(message)
 
+            Dim idleTimeout As Integer = CInt(System.Math.Max(timeout.TotalMilliseconds, 1000))
+            Dim lastActivity As Date = Date.Now
+
             Do While Not buffer.triggered
                 Call Thread.Sleep(1)
+
+                If buffer.HasData Then
+                    lastActivity = Date.Now
+                ElseIf (Date.Now - lastActivity).TotalMilliseconds > idleTimeout Then
+                    Call buffer.Timeout()
+                    Exit Do
+                End If
             Loop
 
-            socket.Disconnect()
+            Try
+                Call socket.Disconnect()
+            Catch ex As Exception
+                Call VBDebugger.PrintException(ex)
+            End Try
+
             socket.Dispose()
 
-            Return buffer.cache_buffer
+            If buffer.IsTimeout AndAlso Not buffer.HasData Then
+                Throw New TimeoutException($"timeout({idleTimeout}ms) while waiting for the data response from the remote socket {remoteHost}:{port}!")
+            End If
+
+            Return buffer.GetBuffer()
         End Function
 
         Private Sub Connected(sender As Object, e As ConnectionEventArgs)
         End Sub
 
+        ''' <summary>
+        ''' the incremental data receiver of the tcp client socket.
+        ''' </summary>
         Private Class DataReceived
 
-            Public cache_buffer As Byte()
-            Public triggered As Boolean = False
+            ''' <summary>
+            ''' the received data segments may be just a part of the complete frame,
+            ''' so a incremental accumulator is required for solving the truncation problem
+            ''' of the large data package.
+            ''' </summary>
+            Private ReadOnly accumulator As New MessageAccumulator
+            Private ReadOnly sync As New Object
+            Private _buffer As Byte() = Nothing
+            Private _timeout As Boolean = False
+            Private _disconnected As Boolean = False
+
+            Public ReadOnly Property triggered As Boolean
+                Get
+                    SyncLock sync
+                        Return _buffer IsNot Nothing OrElse _disconnected OrElse _timeout
+                    End SyncLock
+                End Get
+            End Property
+
+            Public ReadOnly Property HasData As Boolean
+                Get
+                    SyncLock sync
+                        Return _buffer IsNot Nothing
+                    End SyncLock
+                End Get
+            End Property
+
+            Public ReadOnly Property IsTimeout As Boolean
+                Get
+                    SyncLock sync
+                        Return _timeout
+                    End SyncLock
+                End Get
+            End Property
+
+            Public Sub Timeout()
+                SyncLock sync
+                    _timeout = True
+                End SyncLock
+            End Sub
 
             Public Sub Disconnected(sender As Object, e As ConnectionEventArgs)
                 ' 20240702 the server socket may send empty package
@@ -294,17 +358,54 @@ Namespace Tcp
                 ' set trigger flag at here
                 ' or this client socket will wait for the server data
                 ' forever
-                If cache_buffer Is Nothing Then
-                    cache_buffer = {}
-                End If
+                SyncLock sync
+                    If _buffer Is Nothing Then
+                        _buffer = accumulator.Flush()
 
-                triggered = True
+                        If _buffer Is Nothing Then
+                            _buffer = New Byte() {}
+                        End If
+                    End If
+
+                    _disconnected = True
+                End SyncLock
             End Sub
 
             Public Sub HandleEvent(sender As Object, e As DataReceivedEventArgs)
-                cache_buffer = e.Data.Array
-                triggered = True
+                SyncLock sync
+                    If _buffer IsNot Nothing Then
+                        ' already received the complete frame
+                        Return
+                    End If
+
+                    Try
+                        _buffer = accumulator.Append(e.Data)
+                    Catch ex As InvalidDataException
+                        ' the response is not a standard protocol frame, example as 
+                        ' a plain text error message. returns the raw data directly.
+                        Call accumulator.Clear()
+
+                        Dim raw As Byte() = Nothing
+
+                        If Not e.Data.Array.IsNullOrEmpty AndAlso e.Data.Count > 0 Then
+                            raw = New Byte(e.Data.Count - 1) {}
+                            Call Array.ConstrainedCopy(e.Data.Array, e.Data.Offset, raw, Scan0, e.Data.Count)
+                        End If
+
+                        _buffer = If(raw, New Byte() {})
+                    End Try
+                End SyncLock
             End Sub
+
+            Public Function GetBuffer() As Byte()
+                SyncLock sync
+                    If _buffer Is Nothing Then
+                        Return New Byte() {}
+                    Else
+                        Return _buffer
+                    End If
+                End SyncLock
+            End Function
         End Class
 
         Private Sub DataSent(sender As Object, e As DataSentEventArgs)

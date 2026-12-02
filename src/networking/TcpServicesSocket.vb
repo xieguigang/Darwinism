@@ -60,10 +60,12 @@
 
 #End Region
 
+Imports System.Collections.Concurrent
 Imports System.IO
 Imports System.Runtime.CompilerServices
 Imports System.Threading
 Imports Darwinism.IPC.Networking.HTTP
+Imports Darwinism.IPC.Networking.Protocols
 Imports Darwinism.IPC.Networking.TcpSocket
 Imports Microsoft.VisualBasic.ApplicationServices.Debugging
 Imports Microsoft.VisualBasic.ComponentModel
@@ -260,25 +262,85 @@ Namespace Tcp
         End Sub
 
         Private Sub Disconnect(sender As Object, e As ConnectionEventArgs)
+            Dim accumulator As MessageAccumulator = Nothing
+
+            Call _accumulators.TryRemove(e.IpPort, accumulator)
         End Sub
 
-        Private Sub DataReceived(sender As Object, e As DataReceivedEventArgs)
-            Dim request As New RequestStream(e.Data.Array)
-            Dim remote As TcpEndPoint = New IPEndPoint(e.IpPort)
+        ''' <summary>
+        ''' the data segments received from the tcp socket may be a part of 
+        ''' a complete protocol frame, so we needs to accumulate the incoming
+        ''' data segments per client connection until a complete frame is 
+        ''' received. (fix of the large data package truncation bug)
+        ''' </summary>
+        Private ReadOnly _accumulators As New ConcurrentDictionary(Of String, MessageAccumulator)
 
-            Using payload As New MemoryStream
-                ' received data, then processing the request 
-                ' finally send the response data to clinet
-                Call HandleRequest(remote, payload, request)
-                Call payload.Seek(Scan0, SeekOrigin.Begin)
-                Call _socket.Send(e.IpPort, payload.Length, payload)
-            End Using
+        Private Sub DataReceived(sender As Object, e As DataReceivedEventArgs)
+            Dim accumulator As MessageAccumulator = _accumulators.GetOrAdd(
+                e.IpPort,
+                Function(key) New MessageAccumulator()
+            )
+            Dim requests As New List(Of Byte())
+
+            Try
+                Dim frame As Byte() = accumulator.Append(e.Data)
+
+                Do While frame IsNot Nothing
+                    Call requests.Add(frame)
+
+                    Dim nextFrame As Byte() = Nothing
+
+                    If accumulator.TryDequeue(nextFrame) Then
+                        frame = nextFrame
+                    Else
+                        Exit Do
+                    End If
+                Loop
+
+            Catch ex As InvalidDataException
+                ' the incoming data is not a standard protocol frame,
+                ' example as the plain text ping or http request.
+                If Verbose Then
+                    Call VBDebugger.EchoLine($"[{e.IpPort}] {ex.Message}")
+                End If
+
+                Call accumulator.Clear()
+
+                If e.Data.Array IsNot Nothing AndAlso e.Data.Count > 0 Then
+                    Dim raw As Byte() = New Byte(e.Data.Count - 1) {}
+
+                    Call Array.ConstrainedCopy(e.Data.Array, e.Data.Offset, raw, Scan0, e.Data.Count)
+                    Call requests.Add(raw)
+                End If
+            End Try
+
+            For Each buf As Byte() In requests
+                Call handleFrame(e.IpPort, buf)
+            Next
 
             If Not KeepsAlive Then
                 ' finnaly, disconnect client if no needs keeps alive of the
                 ' socket connection
                 Call _socket.DisconnectClient(e.IpPort)
             End If
+        End Sub
+
+        Private Sub handleFrame(ipPort As String, buf As Byte())
+            Dim request As New RequestStream(buf)
+            Dim remote As TcpEndPoint = New IPEndPoint(ipPort)
+
+            Using payload As New MemoryStream
+                ' received data, then processing the request 
+                ' finally send the response data to clinet
+                Call HandleRequest(remote, payload, request)
+
+                If payload.Length = 0 Then
+                    Return
+                End If
+
+                Call payload.Seek(Scan0, SeekOrigin.Begin)
+                Call _socket.Send(ipPort, payload.Length, payload)
+            End Using
         End Sub
 
         Private Sub DataSent(sender As Object, e As DataSentEventArgs)
@@ -324,10 +386,11 @@ Namespace Tcp
             End If
 
             ' Convert the string data to byte data using ASCII encoding.
+            ' 20260110 use larger block size for reduce of the syscall count,
+            ' the flush operation is only required at the end of the data stream.
             For Each byteData As Byte() In data.GetBlocks
-                For Each block As Byte() In byteData.SplitIterator(4096)
+                For Each block As Byte() In byteData.SplitIterator(64 * 1024)
                     Call response.Write(block, Scan0, block.Length)
-                    Call response.Flush()
                 Next
             Next
 
