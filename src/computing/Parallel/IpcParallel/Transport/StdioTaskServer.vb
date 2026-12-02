@@ -20,6 +20,16 @@ Public Class StdioTaskServer
             options = New IpcOptions With {.Transport = TransportKind.Pipe}
         End If
 
+        If Not Console.IsInputRedirected OrElse Not Console.IsOutputRedirected Then
+            ' this mode is not able to be used from a terminal: the standard 
+            ' input/output pipe channel is created by the master node process
+            Call Console.Error.WriteLine("/parallel --ipc pipe should be launched by the master node of " &
+                "the parallel task, because it requires the stdio pipe channel for the ipc data transmission.")
+            Call Console.Error.WriteLine("please use the `--ipc socket --port <port>` option to debug the slave task manually.")
+
+            Return 1
+        End If
+
         ' the standard output is reserved for the protocol frame data, all 
         ' of the text log data should be redirect to the standard error stream.
         Call Console.SetOut(Console.Error)

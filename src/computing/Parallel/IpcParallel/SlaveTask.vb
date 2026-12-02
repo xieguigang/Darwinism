@@ -156,6 +156,26 @@ Public Class SlaveTask
         Return streamBuf.handleSerialize(socket)
     End Function
 
+    ''' <summary>
+    ''' append the <c>--inline</c> option to the commandline of the slave process
+    ''' when the inline payload mode is enabled. the slave process requires this
+    ''' option for posts the computation result data inside the protocol frame 
+    ''' directly.
+    ''' </summary>
+    ''' <param name="cli"></param>
+    ''' <returns></returns>
+    Private Function applyInlineOption(cli As String) As String
+        If Not TransportOptions.IsInlinePayload Then
+            Return cli
+        End If
+
+        If cli.StringEmpty OrElse cli.IndexOf("--inline", StringComparison.OrdinalIgnoreCase) > -1 Then
+            Return cli
+        End If
+
+        Return $"{cli.Trim} --inline"
+    End Function
+
     Private Function createDispatcher(target As IDelegate, resultType As Type, parameters As Object()) As ParallelTaskHost
         Dim host As New ParallelTaskHost With {
             .target = target,
@@ -216,6 +236,8 @@ Public Class SlaveTask
             commandlineArgvs = MasterCommand(processor, socket.HostPort, TransportOptions.MasterHost)
         End If
 
+        commandlineArgvs = applyInlineOption(commandlineArgvs)
+
         If Not debugPort Is Nothing Then
             Console.WriteLine(commandlineArgvs)
             Pause()
@@ -272,6 +294,8 @@ Public Class SlaveTask
             builder(processor, 0),
             PipeCommand(processor)
         )
+
+        commandlineArgvs = applyInlineOption(commandlineArgvs)
 
         If options.Verbose Then
             Call VBDebugger.EchoLine($"[{hostIndex.ToHexString}] [EXEC] {processor} {commandlineArgvs}")
