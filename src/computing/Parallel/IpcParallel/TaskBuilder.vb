@@ -169,24 +169,49 @@ Public Class TaskBuilder : Implements ITaskDriver
                 Return i
             End If
         Catch ex As Exception
-            Call PostError(ex)
+            Call tryPostError(ex)
             Return 500
         End Try
 
         ' send debug message
-        Call SendMessage(New RequestStream(IPCSocket.Protocol, Protocols.PostStart))
+        Try
+            Call SendMessage(New RequestStream(IPCSocket.Protocol, Protocols.PostStart))
+        Catch ex As Exception
+            Call Console.Error.WriteLine($"[ipc] unable to notify the task start: {ex.Message}")
+            Return 500
+        End Try
 
         Try
             Call PostFinished(api.Invoke(target, args), Protocols.PostResult)
-        Catch ex As Exception
-            Call PostError(ex)
-        Finally
+
             If verbose_echo Then
                 Call VBDebugger.EchoLine("job done!")
             End If
+        Catch ex As Exception
+            Call tryPostError(ex)
         End Try
 
         Return 0
+    End Function
+
+    ''' <summary>
+    ''' post the error message to the master node, this function will never 
+    ''' throws the data channel exception: when the ipc channel is broken, the
+    ''' error message will be printed to the standard error stream instead.
+    ''' </summary>
+    ''' <param name="err"></param>
+    ''' <returns>is the error message is posted successfully?</returns>
+    Private Function tryPostError(err As Exception) As Boolean
+        Try
+            Call PostFinished(New IPCError(err), Protocols.PostError)
+
+            Return True
+        Catch ex As Exception
+            Call Console.Error.WriteLine($"[ipc] {err.GetType.Name} while running the target task: {err.Message}")
+            Call Console.Error.WriteLine($"[ipc] unable to post the error message to the master node: {ex.Message}")
+
+            Return False
+        End Try
     End Function
 
     Private Function SendMessage(request As RequestStream) As RequestStream
