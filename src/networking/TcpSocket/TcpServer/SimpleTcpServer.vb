@@ -700,45 +700,48 @@ Namespace TcpSocket
             End Try
         End Function
 
+        ''' <summary>
+        ''' Determine if the client is still connected.
+        ''' 
+        ''' 20260110 fix of the large data package transfer bug: the old 
+        ''' implementation reads the global active tcp connection table on 
+        ''' every check, and it treats the client as a disconnected peer when
+        ''' the client has no pending inbound data (``Receive(Peek) = 0``), 
+        ''' so that the data receiver loop will be exited in the middle of a 
+        ''' large data package transfer. 
+        ''' </summary>
+        ''' <param name="client"></param>
+        ''' <returns></returns>
         Private Function IsClientConnected(client As TcpClient) As Boolean
             If client Is Nothing Then
                 Return False
-            Else
-                Dim clientTcpInfo = client.Client
-
-                If clientTcpInfo Is Nothing OrElse
-                    clientTcpInfo.LocalEndPoint Is Nothing OrElse
-                    clientTcpInfo.RemoteEndPoint Is Nothing Then
-
-                    Return False
-                End If
             End If
 
-            ' allTcps maybe null
-            Dim allTcps = IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpConnections()
-            Dim state = allTcps.SafeQuery.FirstOrDefault(Function(x) AssertTcpClient(x, client))
+            Dim socket As Socket = client.Client
 
-            If state Is Nothing OrElse
-                state.State = TcpState.Unknown OrElse
-                state.State = TcpState.FinWait1 OrElse
-                state.State = TcpState.FinWait2 OrElse
-                state.State = TcpState.Closed OrElse
-                state.State = TcpState.Closing OrElse
-                state.State = TcpState.CloseWait Then
+            If socket Is Nothing OrElse
+                socket.LocalEndPoint Is Nothing OrElse
+                socket.RemoteEndPoint Is Nothing Then
 
                 Return False
             End If
 
-            If client.Client.Poll(0, SelectMode.SelectWrite) AndAlso Not client.Client.Poll(0, SelectMode.SelectError) Then
-                Dim buffer = New Byte(0) {}
-                If client.Client.Receive(buffer, SocketFlags.Peek) = 0 Then
-                    Return False
+            Try
+                ' the ``SelectRead`` mode of the Poll api returns TRUE when the
+                ' data is available for reading, or the connection was closed, 
+                ' reset or terminated by the peer socket.
+                If socket.Poll(0, SelectMode.SelectRead) Then
+                    ' when there is no data is available for reading, it means
+                    ' the peer socket was closed
+                    Return socket.Available > 0
                 Else
+                    ' no data is available for reading, but the connection is 
+                    ' still in the established state.
                     Return True
                 End If
-            End If
-
-            Return False
+            Catch ex As Exception
+                Return False
+            End Try
         End Function
 
         Private Async Function AcceptConnections() As Task

@@ -16,11 +16,11 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\..\..\..\sciBASIC#\Microsoft.VisualBasic.Core\src\Core.vbproj" />
-    <ProjectReference Include="..\..\..\..\..\sciBASIC#\mime\application%json\JSON-netcore5.vbproj" />
-    <ProjectReference Include="..\..\..\networking\networking.vbproj" />
-    <ProjectReference Include="..\..\batch\batch.vbproj" />
-    <ProjectReference Include="..\parallel-netcore5.vbproj" />
+    <ProjectReference Include="..\..\..\..\..\..\sciBASIC#\Microsoft.VisualBasic.Core\src\Core.vbproj" />
+    <ProjectReference Include="..\..\..\..\..\..\sciBASIC#\mime\application%json\JSON-netcore5.vbproj" />
+    <ProjectReference Include="..\..\..\..\networking\networking.vbproj" />
+    <ProjectReference Include="..\..\..\batch\batch.vbproj" />
+    <ProjectReference Include="..\..\parallel-netcore5.vbproj" />
   </ItemGroup>
 
 </Project>

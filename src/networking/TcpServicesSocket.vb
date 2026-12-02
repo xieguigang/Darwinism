@@ -225,6 +225,8 @@ Namespace Tcp
                 _socket.Debugger = Nothing
             End If
 
+            _socket.Settings.Verbose = Verbose
+
             _socket.Keepalive.EnableTcpKeepAlives = True
             _socket.Settings.IdleClientTimeoutMs = 0
             _socket.Settings.MutuallyAuthenticate = False
@@ -322,9 +324,18 @@ Namespace Tcp
                 Call handleFrame(e.IpPort, buf, framed:=FrameCodec.IsValidHeader(buf))
             Next
 
-            If Not KeepsAlive Then
+            If Verbose Then
+                Call VBDebugger.EchoLine($"[{e.IpPort}] received {e.Data.Count} bytes, {requests.Count} frame(s) is parsed, pending: {accumulator.PendingBytes} bytes.")
+            End If
+
+            If requests.Count > 0 AndAlso Not KeepsAlive Then
                 ' finnaly, disconnect client if no needs keeps alive of the
-                ' socket connection
+                ' socket connection.
+                ' 
+                ' 20260110 fix: the disconnect operation should only be 
+                ' triggered when a complete request frame is handled, or 
+                ' the connection will be closed in the middle of a large
+                ' data package transfer.
                 Call _socket.DisconnectClient(e.IpPort)
             End If
         End Sub

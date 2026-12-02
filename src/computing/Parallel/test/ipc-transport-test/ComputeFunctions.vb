@@ -1,4 +1,5 @@
 Imports System.IO
+Imports Darwinism.HPC.Parallel
 Imports Darwinism.HPC.Parallel.IpcStream
 
 ''' <summary>

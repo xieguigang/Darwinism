@@ -251,7 +251,7 @@ Namespace Tcp
         ''' <returns>the raw data of the complete response frame.</returns>
         Public Function SendMessage(message As Byte()) As Byte()
             Dim socket As New SimpleTcpClient(remoteHost, port)
-            Dim buffer As New DataReceived
+            Dim buffer As New DataReceived With {.Verbose = verbose}
 
             AddHandler socket.Events.Connected, AddressOf Connected
             AddHandler socket.Events.Disconnected, AddressOf buffer.Disconnected
@@ -264,6 +264,8 @@ Namespace Tcp
                 socket.Debugger = Nothing
             End If
 
+            socket.Settings.Verbose = verbose
+
             socket.Keepalive.EnableTcpKeepAlives = True
             socket.Settings.MutuallyAuthenticate = False
             socket.Settings.AcceptInvalidCertificates = True
@@ -271,7 +273,16 @@ Namespace Tcp
             socket.Settings.NoDelay = True
             socket.Settings.StreamBufferSize = 64 * 1024 * 1024
             socket.ConnectWithRetries(5000)
+
+            If verbose Then
+                Call VBDebugger.EchoLine($"[client] connected: {remoteHost}:{port}")
+            End If
+
             socket.Send(message)
+
+            If verbose Then
+                Call VBDebugger.EchoLine($"[client] request sent: {StringFormats.Lanudry(bytes:=message.LongLength)}")
+            End If
 
             Dim idleTimeout As Integer = CInt(System.Math.Max(timeout.TotalMilliseconds, 1000))
             Dim lastActivity As Date = Date.Now
@@ -321,6 +332,8 @@ Namespace Tcp
             Private _timeout As Boolean = False
             Private _disconnected As Boolean = False
 
+            Public Property Verbose As Boolean = False
+
             Public ReadOnly Property triggered As Boolean
                 Get
                     SyncLock sync
@@ -369,6 +382,10 @@ Namespace Tcp
 
                     _disconnected = True
                 End SyncLock
+
+                If Verbose Then
+                    Call VBDebugger.EchoLine($"[client] socket disconnected: {e.Reason}, received: {If(_buffer Is Nothing, 0, _buffer.Length)} bytes")
+                End If
             End Sub
 
             Public Sub HandleEvent(sender As Object, e As DataReceivedEventArgs)
@@ -395,6 +412,10 @@ Namespace Tcp
                         _buffer = If(raw, New Byte() {})
                     End Try
                 End SyncLock
+
+                If Verbose Then
+                    Call VBDebugger.EchoLine($"[client] received segment: {e.Data.Count} bytes, pending: {accumulator.PendingBytes}, frame: {If(_buffer Is Nothing, 0, _buffer.Length)}")
+                End If
             End Sub
 
             Public Function GetBuffer() As Byte()

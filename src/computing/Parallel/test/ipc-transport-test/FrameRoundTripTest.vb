@@ -97,9 +97,11 @@ Public Module FrameRoundTripTest
 
         Dim payload As Byte() = PayloadData.Random(PAYLOAD_SIZE, seed:=4).data
         Dim port As Integer = GetFreePort()
-        Dim server As New TcpServicesSocket(AddressOf echoHandler, port) With {
+        Dim server As New TcpServicesSocket(AddressOf echoHandler, port,
+            exceptionHandler:=AddressOf printError,
+            debug:=True) With {
             .KeepsAlive = False,
-            .Verbose = False
+            .Verbose = True
         }
         Dim runner As New Thread(Sub() Call server.Run) With {
             .IsBackground = True,
@@ -115,6 +117,7 @@ Public Module FrameRoundTripTest
             Dim request As New RequestStream(protocolCategory:=9999, protocol:=100, buffer:=payload)
             Dim response As RequestStream = New TcpRequest("127.0.0.1", port) _
                 .SetTimeOut(TimeSpan.FromSeconds(120)) _
+                .SetVerbose(True) _
                 .SendMessage(request)
 
             Call watch.Stop()
@@ -125,6 +128,20 @@ Public Module FrameRoundTripTest
             Call DebugAudit.AreEqual(CLng(PAYLOAD_SIZE), CLng(response.ChunkBuffer.Length),
                 "the response data size is not match, the data package may be truncated!")
             Call DebugAudit.Check(response.ChunkBuffer.SequenceEqual(payload), "the response data is not match the request data!")
+
+            If Not response.ChunkBuffer.SequenceEqual(payload) Then
+                Dim diff As Integer = -1
+
+                For i As Integer = 0 To payload.Length - 1
+                    If payload(i) <> response.ChunkBuffer(i) Then
+                        diff = i
+                        Exit For
+                    End If
+                Next
+
+                Call DebugAudit.Mark($"first different byte index: {diff}",
+                    $"origin: {String.Join(", ", payload.Skip(diff).Take(8))} / response: {String.Join(", ", response.ChunkBuffer.Skip(diff).Take(8))}")
+            End If
         Catch ex As Exception
             Call DebugAudit.Check(False, $"the tcp round trip test is failed: {ex.Message}")
         Finally
@@ -132,7 +149,13 @@ Public Module FrameRoundTripTest
         End Try
     End Sub
 
+    Private Sub printError(ex As Exception)
+        Call Console.WriteLine($"[server-error] {ex}")
+    End Sub
+
     Private Function echoHandler(request As RequestStream, remote As IPEndPoint) As BufferPipe
+        Call Console.WriteLine($"[server] echo request: protocol={request.Protocol}, size={request.ChunkBuffer.Length}")
+
         Return New DataPipe(request.ChunkBuffer)
     End Function
 
