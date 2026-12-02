@@ -273,8 +273,8 @@ EXAMPLES:
 
 HELP:
   batch --help              list the available commands
-  batch --help <command>    show the detailed options of a command
-  batch ? <command>         same as above, for example: batch ? /parallel"
+  batch ? <command>         show the detailed options of a command
+  batch ??<command>         same as above, for example: batch ??/parallel"
 
         Call Console.WriteLine(help)
 
