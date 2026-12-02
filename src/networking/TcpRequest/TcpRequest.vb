@@ -226,6 +226,14 @@ Namespace Tcp
                 stream = New RequestStream(0, 0, byteData)
             End If
 
+            ' 20261202 the server response is wrapped inside a protocol frame now,
+            ' but some of the server responses(example as the NetResponse.RFC_* 
+            ' constants) are still a nested protocol frame inside the payload, 
+            ' so we needs to unwrap the nested frame for keeps the compatibility.
+            If Not stream.ChunkBuffer.IsNullOrEmpty AndAlso RequestStream.IsAvaliableStream(stream.ChunkBuffer) Then
+                stream = New RequestStream(stream.ChunkBuffer)
+            End If
+
             If ZipDataPipe.TestBufferMagic(stream.ChunkBuffer) Then
                 stream.ChunkBuffer = ZipDataPipe.UncompressBuffer(stream.ChunkBuffer)
             End If
