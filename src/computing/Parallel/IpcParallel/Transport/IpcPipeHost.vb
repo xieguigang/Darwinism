@@ -199,11 +199,17 @@ Public Class IpcPipeHost : Implements IDisposable
             Dim frame As Byte()
 
             Try
+                Dim logHandler As Action(Of String) = Nothing
+
+                If _verbose Then
+                    logHandler = AddressOf logDiscarded
+                End If
+
                 frame = FrameCodec.ReadFrame(
                     stream:=_output,
                     cancel:=Nothing,
                     maxFrameSize:=FrameCodec.DefaultMaxFrameSize,
-                    log:=If(_verbose, AddressOf logDiscarded, Nothing)
+                    log:=logHandler
                 )
             Catch ex As Exception
                 If _verbose Then

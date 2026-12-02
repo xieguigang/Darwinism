@@ -86,9 +86,13 @@ Module Program
     Public Function runParallel(args As CommandLine) As Integer
         ' the ``--port`` parameter is optional now: the stdio pipe transport
         ' mode is used when this parameter is not provided
-        Dim port As Integer = Val(args("--port"))
+        Dim port As Integer = 0
+        Dim timeout As Double = 0
+
+        Call Integer.TryParse(args("--port"), port)
+        Call Double.TryParse(args("--timeout"), timeout)
+
         Dim master As String = args("--master") Or "localhost"
-        Dim timeout As Double = Val(args("--timeout"))
         Dim verbose As Boolean = args("--verbose")
         Dim libpath As String = args("--libpath")
 

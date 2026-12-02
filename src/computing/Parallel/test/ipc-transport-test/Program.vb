@@ -51,7 +51,9 @@ Module Program
     <Usage("/concurrency [--n <task_count, default=16>]")>
     <Description("test the parallel task creation with a large number of slave processes via the stdio pipe transport.")>
     Public Function concurrency(args As CommandLine) As Integer
-        Dim n As Integer = Val(args("--n"))
+        Dim n As Integer = 0
+
+        Call Integer.TryParse(args("--n"), n)
 
         If n > 0 Then
             ConcurrencyTest.TaskCount = n
@@ -79,7 +81,9 @@ Module Program
     <Usage("/all [--n <task_count, default=16>]")>
     <Description("run all of the ipc transport test items.")>
     Public Function all(args As CommandLine) As Integer
-        Dim n As Integer = Val(args("--n"))
+        Dim n As Integer = 0
+
+        Call Integer.TryParse(args("--n"), n)
 
         If n > 0 Then
             ConcurrencyTest.TaskCount = n
