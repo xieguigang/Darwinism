@@ -195,7 +195,19 @@ Namespace IpcStream
         Public Shared Function CreateReference() As SocketRef
             Dim tempDevice As String = If(App.IsMicrosoftPlatform, App.AppSystemTemp, "/dev/shm")
             tempDevice = App.GetVariable("sockets", tempDevice)
-            Return TempFileSystem.CreateTempFilePath(tempDevice, ".sock", App.PID.ToHexString, prefix:="Parallel")
+
+            ' 20260110 fix for the temp file name collision when there are too many
+            ' slave task is running at the same time: the ``App.GetNextUniqueName`` 
+            ' api may returns the same name in the concurrent threads
+            Dim name As String = $"Parallel-{App.PID}-{Guid.NewGuid().ToString("N")}.sock"
+
+            If Not tempDevice.DirectoryExists Then
+                Call tempDevice.MakeDir
+            End If
+
+            Return New SocketRef With {
+                .address = $"{tempDevice.TrimEnd("/"c, "\"c)}/{name}"
+            }
         End Function
 
         ''' <summary>
