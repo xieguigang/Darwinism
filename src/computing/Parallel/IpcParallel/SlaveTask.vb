@@ -1,64 +1,4 @@
-﻿#Region "Microsoft.VisualBasic::2248825b67980049b6e4b5f64228dfa5, src\computing\Parallel\IpcParallel\SlaveTask.vb"
-
-    ' Author:
-    ' 
-    '       asuka (amethyst.asuka@gcmodeller.org)
-    '       xie (genetics@smrucc.org)
-    '       xieguigang (xie.guigang@live.com)
-    ' 
-    ' Copyright (c) 2018 GPL3 Licensed
-    ' 
-    ' 
-    ' GNU GENERAL PUBLIC LICENSE (GPL3)
-    ' 
-    ' 
-    ' This program is free software: you can redistribute it and/or modify
-    ' it under the terms of the GNU General Public License as published by
-    ' the Free Software Foundation, either version 3 of the License, or
-    ' (at your option) any later version.
-    ' 
-    ' This program is distributed in the hope that it will be useful,
-    ' but WITHOUT ANY WARRANTY; without even the implied warranty of
-    ' MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-    ' GNU General Public License for more details.
-    ' 
-    ' You should have received a copy of the GNU General Public License
-    ' along with this program. If not, see <http://www.gnu.org/licenses/>.
-
-
-
-    ' /********************************************************************************/
-
-    ' Summaries:
-
-
-    ' Code Statistics:
-
-    '   Total Lines: 193
-    '    Code Lines: 126 (65.28%)
-    ' Comment Lines: 35 (18.13%)
-    '    - Xml Docs: 91.43%
-    ' 
-    '   Blank Lines: 32 (16.58%)
-    '     File Size: 7.07 KB
-
-
-    ' Delegate Function
-    ' 
-    ' 
-    ' Class SlaveTask
-    ' 
-    '     Constructor: (+1 Overloads) Sub New
-    '     Function: (+2 Overloads) Emit, GetValueFromStream, handleGET, handlePOST, RunTask
-    '               startSocket
-    ' 
-    ' 
-    ' 
-    ' /********************************************************************************/
-
-#End Region
-
-Imports System.IO
+﻿Imports System.IO
 Imports System.Threading
 Imports Darwinism.HPC.Parallel.IpcStream
 Imports Microsoft.VisualBasic.ApplicationServices.Debugging.Diagnostics
@@ -74,6 +14,16 @@ Imports options = Darwinism.HPC.Parallel.Extensions
 Public Delegate Function ISlaveTask(processor As InteropService, port As Integer) As String
 
 ''' <summary>
+''' generates the commandline string of the distributed slave node which is 
+''' running on another physical machine.
+''' </summary>
+''' <param name="processor"></param>
+''' <param name="port"></param>
+''' <param name="master">the host address of the master node</param>
+''' <returns></returns>
+Public Delegate Function ISlaveTaskEx(processor As InteropService, port As Integer, master As String) As String
+
+''' <summary>
 ''' the master node of the slave node
 ''' </summary>
 Public Class SlaveTask
@@ -84,6 +34,24 @@ Public Class SlaveTask
     ReadOnly ignoreError As Boolean
 
     Friend ReadOnly streamBuf As New StreamEmit
+
+    ''' <summary>
+    ''' the data transport options of the slave task.
+    ''' 
+    ''' the stdio pipe transport is used by default for the local machine, and 
+    ''' it will not occupy any tcp port.
+    ''' </summary>
+    Public Property TransportOptions As IpcOptions = Nothing
+
+    ''' <summary>
+    ''' an optional commandline builder for the distributed slave node.
+    ''' </summary>
+    Public Property MasterCommand As ISlaveTaskEx = Nothing
+
+    ''' <summary>
+    ''' an optional commandline builder for the stdio pipe transport.
+    ''' </summary>
+    Public Property PipeCommand As Func(Of InteropService, String) = Nothing
 
     ''' <summary>
     ''' 
@@ -103,6 +71,10 @@ Public Class SlaveTask
         Me.processor = processor
         Me.debugPort = debugPort
         Me.ignoreError = ignoreError
+        Me.TransportOptions = New IpcOptions With {
+            .Transport = If(debugPort Is Nothing, TransportKind.Auto, TransportKind.Tcp),
+            .Verbose = options.Verbose
+        }
     End Sub
 
     Public Function Emit(Of T)(streamAs As Func(Of T, Stream)) As SlaveTask
@@ -142,31 +114,206 @@ Public Class SlaveTask
     End Function
 
     Private Function handleGET(param As Object, i As Integer, debugCode As Integer) As ObjectStream
-        Dim socket As SocketRef = SocketRef.WriteBuffer(param, streamBuf)
+        Dim socket As SocketRef = SocketRef.WriteBuffer(
+            param,
+            streamBuf,
+            inline:=TransportOptions.IsInlinePayload,
+            maxInlineBytes:=TransportOptions.MaxInlineBytes
+        )
 
         If options.Verbose Then
-            Call VBDebugger.EchoLine($"[{debugCode.ToHexString}] get argument[{i + 1}]...")
+            Call VBDebugger.EchoLine($"[{debugCode.ToHexString}] get argument[{i + 1}] => {socket}")
         End If
 
         Return streamBuf.handleSerialize(socket)
     End Function
 
-    Private Function startSocket(entry As [Delegate], parameters As Object()) As IPCSocket
-        Dim target As New IDelegate(entry)
-        Dim resultType As Type = entry.Method.ReturnType
-
-        Return New IPCSocket(target, debugPort) With {
+    Private Function createDispatcher(target As IDelegate, resultType As Type, parameters As Object()) As ParallelTaskHost
+        Dim host As New ParallelTaskHost With {
+            .target = target,
+            .nargs = parameters.Length,
             .host = Me,
             .handlePOSTResult =
-                Function(buf, host)
-                    Return handlePOST(buf, resultType, host.GetHashCode)
+                Function(buf, debugHost)
+                    Return handlePOST(buf, resultType, debugHost.GetHashCode)
                 End Function,
-            .nargs = parameters.Length,
             .handleGetArgument =
-                Function(i, host)
-                    Return handleGET(parameters(i), i, host.GetHashCode)
+                Function(i, debugHost)
+                    Return handleGET(parameters(i), i, debugHost.GetHashCode)
                 End Function
         }
+
+        Return host
+    End Function
+
+    Private Function startSocket(entry As [Delegate], parameters As Object()) As IPCSocket
+        Dim target As New IDelegate(entry)
+        Dim socket As New IPCSocket(target, debugPort)
+        Dim dispatcher As ParallelTaskHost = createDispatcher(target, entry.Method.ReturnType, parameters)
+
+        ' copy the protocol handler settings to the socket dispatcher
+        socket.Dispatcher.handlePOSTResult = dispatcher.handlePOSTResult
+        socket.Dispatcher.handleGetArgument = dispatcher.handleGetArgument
+        socket.Dispatcher.nargs = dispatcher.nargs
+        socket.Dispatcher.host = dispatcher.host
+
+        Return socket
+    End Function
+
+    ''' <summary>
+    ''' run the slave task via the tcp socket transport.
+    ''' </summary>
+    ''' <returns>is the computation result is posted by the slave node?</returns>
+    Private Function runSocketTask(entry As [Delegate], parameters As Object(),
+                                   ByRef host As ParallelTaskHost,
+                                   ByRef lastError As String) As Boolean
+
+        Dim socket As IPCSocket = startSocket(entry, parameters)
+        Dim hostIndex As Integer = socket.GetHashCode
+
+        host = socket.Dispatcher
+
+        Call Microsoft.VisualBasic.Parallel.RunTask(AddressOf socket.Run)
+        Call Thread.Sleep(100)
+
+        If options.Verbose Then
+            Call VBDebugger.EchoLine($"[{hostIndex.ToHexString}] port:{socket.HostPort}")
+        End If
+
+        Dim commandlineArgvs As String
+
+        If MasterCommand Is Nothing Then
+            commandlineArgvs = builder(processor, socket.HostPort)
+        Else
+            commandlineArgvs = MasterCommand(processor, socket.HostPort, TransportOptions.MasterHost)
+        End If
+
+        If Not debugPort Is Nothing Then
+            Console.WriteLine(commandlineArgvs)
+            Pause()
+        End If
+
+        If options.Verbose Then
+            Call VBDebugger.EchoLine($"[{hostIndex.ToHexString}] [EXEC] {processor} {commandlineArgvs}")
+        End If
+
+        Dim stdout As String
+
+#If NET48 Then
+        stdout = CommandLine.Call(processor, commandlineArgvs)
+#Else
+        stdout = CommandLine.Call(processor, commandlineArgvs, dotnet:=True, debug:=Not debugPort Is Nothing)
+#End If
+
+        Call socket.Stop()
+
+        If Not host.handleSetResult Then
+            lastError = $"slave exit code: {stdout}, socket error: {socket.GetLastError}"
+
+            If options.Verbose Then
+                Call VBDebugger.EchoLine($"[{Me.GetHashCode}/{hostIndex.ToHexString}] socket have non-ZERO exit status({socket.socketExitCode}), retry...")
+                Call VBDebugger.EchoLine($"[{Me.GetHashCode}/{hostIndex.ToHexString}] {socket.GetLastError}")
+                Call VBDebugger.EchoLine($"[{Me.GetHashCode}] slave process echo:")
+                Call VBDebugger.EchoLine(stdout)
+                Call VBDebugger.EchoLine("--------- end echo ----------")
+            End If
+
+            Return False
+        Else
+            Return True
+        End If
+    End Function
+
+    ''' <summary>
+    ''' run the slave task via the stdio pipe transport. this transport type
+    ''' will not occupy any tcp port.
+    ''' </summary>
+    ''' <returns>is the computation result is posted by the slave node?</returns>
+    Private Function runPipeTask(entry As [Delegate], parameters As Object(),
+                                 ByRef host As ParallelTaskHost,
+                                 ByRef lastError As String) As Boolean
+
+        Dim target As New IDelegate(entry)
+        Dim hostIndex As Integer
+
+        host = createDispatcher(target, parameters)
+        hostIndex = host.GetHashCode
+
+        Dim commandlineArgvs As String = If(
+            PipeCommand Is Nothing,
+            builder(processor, 0),
+            PipeCommand(processor)
+        )
+
+        If options.Verbose Then
+            Call VBDebugger.EchoLine($"[{hostIndex.ToHexString}] [EXEC] {processor} {commandlineArgvs}")
+        End If
+
+        Dim pipeHost As IpcPipeHost = Nothing
+        Dim worker As Thread = Nothing
+
+        Try
+            pipeHost = IpcPipeHost.Start(
+                processor:=processor,
+                args:=commandlineArgvs,
+                verbose:=options.Verbose
+            )
+
+            Dim runHost As ParallelTaskHost = host
+
+            worker = New Thread(Sub() Call pipeHost.Run(runHost)) With {
+                .IsBackground = True,
+                .Name = $"ipc-pipe-dispatch-{pipeHost.ChildId}"
+            }
+
+            Call worker.Start()
+
+            Dim completed As Boolean = waitForResult(host, pipeHost)
+
+            If Not completed Then
+                lastError = $"the slave process({pipeHost.ChildId}) was exited without post any result data! stderr tail: {pipeHost.LastError}"
+
+                If options.Verbose Then
+                    Call VBDebugger.EchoLine($"[{hostIndex.ToHexString}] {lastError}")
+                End If
+
+                Return False
+            End If
+
+            Return True
+        Finally
+            If pipeHost IsNot Nothing Then
+                Call pipeHost.WaitForExit(5000)
+                Call pipeHost.Dispose()
+            End If
+        End Try
+    End Function
+
+    Private Function waitForResult(host As ParallelTaskHost, pipeHost As IpcPipeHost) As Boolean
+        Dim timeout As Integer = If(TransportOptions.TaskTimeoutMs > 0, CInt(TransportOptions.TaskTimeoutMs), System.Threading.Timeout.Infinite)
+
+        Do
+            If host.Completed.Wait(200) Then
+                Return True
+            End If
+
+            If pipeHost.HasExited Then
+                ' the slave process may post the result at the last moment
+                Return host.Completed.Wait(1000)
+            End If
+
+            If timeout <> System.Threading.Timeout.Infinite Then
+                If (Date.Now - pipeHost.Process.StartTime).TotalMilliseconds > timeout Then
+                    Call pipeHost.Kill()
+
+                    If options.Verbose Then
+                        Call VBDebugger.EchoLine($"the slave task is timeout! ({timeout}ms)")
+                    End If
+
+                    Return False
+                End If
+            End If
+        Loop
     End Function
 
     ''' <summary>
@@ -180,74 +327,56 @@ Public Class SlaveTask
     ''' </param>
     ''' <returns></returns>
     Public Function RunTask(Of T)(entry As [Delegate], ParamArray parameters As Object()) As T
-RE0:
-        Dim host As IPCSocket = startSocket(entry, parameters)
-        Dim result As Object = Nothing
-        Dim hostIndex As Integer = host.GetHashCode
+        Dim attempts As Integer = 0
+        Dim maxAttempts As Integer = If(TransportOptions.MaxAttempts > 0, TransportOptions.MaxAttempts, 3)
+        Dim lastError As String = Nothing
+        Dim transport As TransportKind = TransportOptions.GetTransport()
 
-        Call Microsoft.VisualBasic.Parallel.RunTask(AddressOf host.Run)
-        Call Thread.Sleep(100)
+        Do
+            attempts += 1
 
-        If options.Verbose Then
-            Call VBDebugger.EchoLine($"[{hostIndex.ToHexString}] port:{host.HostPort}")
-        End If
+            Dim host As ParallelTaskHost = Nothing
+            Dim completed As Boolean
 
-        Dim commandlineArgvs As String = builder(processor, host.HostPort)
-        Dim stdout As String
-
-        If Not debugPort Is Nothing Then
-            Console.WriteLine(commandlineArgvs)
-            Pause()
-        End If
-
-        If options.Verbose Then
-            Call VBDebugger.EchoLine($"[{hostIndex.ToHexString}] [EXEC] {processor} {commandlineArgvs}")
-        End If
-
-#If NET48 Then
-        stdout = CommandLine.Call(processor, commandlineArgvs)
-#Else
-        stdout = CommandLine.Call(processor, commandlineArgvs, dotnet:=True, debug:=Not debugPort Is Nothing)
-#End If
-
-        Call host.Stop()
-
-        If Not host.handleSetResult Then
-            If options.Verbose AndAlso host.socketExitCode <> 0 Then
-                Call VBDebugger.EchoLine($"[{Me.GetHashCode}/{hostIndex.ToHexString}] socket have non-ZERO exit status({host.socketExitCode}), retry...")
-                Call VBDebugger.EchoLine($"[{Me.GetHashCode}/{hostIndex.ToHexString}] {host.GetLastError}")
-            ElseIf options.Verbose Then
-                Call VBDebugger.EchoLine($"[{Me.GetHashCode}] slave process echo:")
-                Call VBDebugger.EchoLine(stdout)
-                Call VBDebugger.EchoLine("--------- end echo ----------")
-            End If
-
-            GoTo RE0
-        End If
-
-        If options.Verbose Then
-            Call VBDebugger.EchoLine($"[{hostIndex.ToHexString}] thread exit...")
-        End If
-
-        result = host.result
-
-        If TypeOf result Is IPCError Then
-            If ignoreError Then
-                With DirectCast(result, IPCError)
-                    For Each msg As String In .GetAllErrorMessages
-                        Call Console.WriteLine($"[error] {msg}")
-                    Next
-                    For Each frame As StackFrame In .GetSourceTrace
-                        Call Console.WriteLine($"[{hostIndex.ToHexString}] {frame.ToString}")
-                    Next
-                End With
-
-                Return App.LogException(IPCError.CreateError(DirectCast(result, IPCError)))
+            If transport = TransportKind.Pipe Then
+                completed = runPipeTask(entry, parameters, host, lastError)
             Else
-                Throw IPCError.CreateError(DirectCast(result, IPCError))
+                completed = runSocketTask(entry, parameters, host, lastError)
             End If
-        Else
-            Return result
-        End If
+
+            If completed AndAlso host IsNot Nothing Then
+                Dim result As Object = host.result
+
+                If TypeOf result Is IPCError Then
+                    If ignoreError Then
+                        With DirectCast(result, IPCError)
+                            For Each msg As String In .GetAllErrorMessages
+                                Call Console.WriteLine($"[error] {msg}")
+                            Next
+                            For Each frame As StackFrame In .GetSourceTrace
+                                Call Console.WriteLine($"[{attempts.ToHexString}] {frame.ToString}")
+                            Next
+                        End With
+
+                        Return App.LogException(IPCError.CreateError(DirectCast(result, IPCError)))
+                    Else
+                        Throw IPCError.CreateError(DirectCast(result, IPCError))
+                    End If
+                Else
+                    If options.Verbose Then
+                        Call VBDebugger.EchoLine($"[{transport}] [attempts:{attempts}] thread exit...")
+                    End If
+
+                    Return result
+                End If
+            End If
+
+            If options.Verbose Then
+                Call VBDebugger.EchoLine($"[{transport}] the slave task is failed on attempt {attempts}/{maxAttempts}: {lastError}")
+            End If
+
+        Loop While attempts < maxAttempts
+
+        Throw New Exception($"the slave task was failed after {attempts} attempts via the {transport} transport! {lastError}")
     End Function
 End Class

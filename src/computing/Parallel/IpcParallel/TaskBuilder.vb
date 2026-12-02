@@ -1,68 +1,7 @@
-﻿#Region "Microsoft.VisualBasic::c7c31f6a783ed4128dc814f766dfce31, src\computing\Parallel\IpcParallel\TaskBuilder.vb"
-
-    ' Author:
-    ' 
-    '       asuka (amethyst.asuka@gcmodeller.org)
-    '       xie (genetics@smrucc.org)
-    '       xieguigang (xie.guigang@live.com)
-    ' 
-    ' Copyright (c) 2018 GPL3 Licensed
-    ' 
-    ' 
-    ' GNU GENERAL PUBLIC LICENSE (GPL3)
-    ' 
-    ' 
-    ' This program is free software: you can redistribute it and/or modify
-    ' it under the terms of the GNU General Public License as published by
-    ' the Free Software Foundation, either version 3 of the License, or
-    ' (at your option) any later version.
-    ' 
-    ' This program is distributed in the hope that it will be useful,
-    ' but WITHOUT ANY WARRANTY; without even the implied warranty of
-    ' MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-    ' GNU General Public License for more details.
-    ' 
-    ' You should have received a copy of the GNU General Public License
-    ' along with this program. If not, see <http://www.gnu.org/licenses/>.
-
-
-
-    ' /********************************************************************************/
-
-    ' Summaries:
-
-
-    ' Code Statistics:
-
-    '   Total Lines: 265
-    '    Code Lines: 178 (67.17%)
-    ' Comment Lines: 49 (18.49%)
-    '    - Xml Docs: 85.71%
-    ' 
-    '   Blank Lines: 38 (14.34%)
-    '     File Size: 9.39 KB
-
-
-    ' Class TaskBuilder
-    ' 
-    '     Constructor: (+1 Overloads) Sub New
-    ' 
-    '     Function: FromStream, GetArgumentValue, GetArgumentValueNumber, GetMethod, GetParameters
-    '               Initialize, PostError, Run
-    ' 
-    '     Sub: PostFinished
-    ' 
-    ' /********************************************************************************/
-
-#End Region
-
-Imports System.IO
+﻿Imports System.IO
 Imports System.Reflection
 Imports System.Runtime.InteropServices
 Imports Darwinism.HPC.Parallel.IpcStream
-Imports Darwinism.IPC.Networking.Tcp
-Imports Microsoft.VisualBasic.ApplicationServices.Development.NetCoreApp
-Imports Microsoft.VisualBasic.ComponentModel
 Imports Microsoft.VisualBasic.Language
 Imports Microsoft.VisualBasic.MIME.application.json
 Imports Microsoft.VisualBasic.Parallel
@@ -73,11 +12,20 @@ Imports Microsoft.VisualBasic.Serialization.JSON
 ''' </summary>
 Public Class TaskBuilder : Implements ITaskDriver
 
-    ReadOnly masterPort As Integer
-    ReadOnly masterHost As String
+    ReadOnly channel As IpcChannel
     ReadOnly emit As New StreamEmit
     ReadOnly timeout_sec As Double = 15
     ReadOnly verbose_echo As Boolean = False
+    ReadOnly options As IpcOptions
+
+    ''' <summary>
+    ''' the data transport options of the current slave node.
+    ''' </summary>
+    Public ReadOnly Property TransportOptions As IpcOptions
+        Get
+            Return options
+        End Get
+    End Property
 
     ''' <summary>
     ''' 
@@ -87,16 +35,41 @@ Public Class TaskBuilder : Implements ITaskDriver
     ''' <param name="timeout">
     ''' the tcp request timeout value in time data unit ``seconds``.
     ''' </param>
+    ''' <param name="verbose"></param>
     <DebuggerStepThrough>
     Sub New(port As Integer,
             Optional master As String = "localhost",
             Optional timeout As Double = 15,
             Optional verbose As Boolean = False)
 
-        verbose_echo = verbose
-        masterPort = port
-        masterHost = master
-        timeout_sec = timeout
+        Call Me.New(
+            channel:=New TcpChannel(master, port, timeout, verbose),
+            options:=New IpcOptions With {
+                .Transport = TransportKind.Tcp,
+                .MasterHost = master,
+                .Port = port,
+                .TimeoutMs = timeout * 1000,
+                .Verbose = verbose
+            }
+        )
+    End Sub
+
+    ''' <summary>
+    ''' creates a task builder via the given transport channel, this constructor
+    ''' is used by the stdio pipe transport and the distributed tcp transport.
+    ''' </summary>
+    ''' <param name="channel"></param>
+    ''' <param name="options"></param>
+    <DebuggerStepThrough>
+    Sub New(channel As IpcChannel, Optional options As IpcOptions = Nothing)
+        Me.channel = channel
+        Me.options = If(options, New IpcOptions())
+
+        If Me.options.TimeoutMs > 0 Then
+            timeout_sec = Me.options.TimeoutMs / 1000
+        End If
+
+        verbose_echo = Me.options.Verbose
     End Sub
 
     ''' <summary>
@@ -196,10 +169,7 @@ Public Class TaskBuilder : Implements ITaskDriver
         End Try
 
         ' send debug message
-        Call New TcpRequest(masterHost, masterPort) _
-            .SetTimeOut(timespan:=TimeSpan.FromSeconds(timeout_sec)) _
-            .SetVerbose(verbose_echo) _
-            .SendMessage(New RequestStream(IPCSocket.Protocol, Protocols.PostStart))
+        Call SendMessage(New RequestStream(IPCSocket.Protocol, Protocols.PostStart))
 
         Try
             Call PostFinished(api.Invoke(target, args), Protocols.PostResult)
@@ -214,16 +184,17 @@ Public Class TaskBuilder : Implements ITaskDriver
         Return 0
     End Function
 
+    Private Function SendMessage(request As RequestStream) As RequestStream
+        Return channel.Send(request)
+    End Function
+
     ''' <summary>
     ''' just get the number of the arguments that passed.
     ''' (due to the reason of optional parameters) 
     ''' </summary>
     ''' <returns></returns>
     Private Function GetArgumentValueNumber() As Integer
-        Dim resp = New TcpRequest(masterHost, masterPort) _
-            .SetTimeOut(timespan:=TimeSpan.FromSeconds(timeout_sec)) _
-            .SetVerbose(verbose_echo) _
-            .SendMessage(New RequestStream(IPCSocket.Protocol, Protocols.GetArgumentNumber))
+        Dim resp As RequestStream = SendMessage(New RequestStream(IPCSocket.Protocol, Protocols.GetArgumentNumber))
         Dim n As Integer = BitConverter.ToInt32(resp.ChunkBuffer, Scan0)
 
         Return n
@@ -234,10 +205,7 @@ Public Class TaskBuilder : Implements ITaskDriver
     ''' </summary>
     ''' <returns></returns>
     Private Function GetMethod() As IDelegate
-        Dim resp = New TcpRequest(masterHost, masterPort) _
-            .SetTimeOut(timespan:=TimeSpan.FromSeconds(timeout_sec)) _
-            .SetVerbose(verbose_echo) _
-            .SendMessage(New RequestStream(IPCSocket.Protocol, Protocols.GetTask))
+        Dim resp As RequestStream = SendMessage(New RequestStream(IPCSocket.Protocol, Protocols.GetTask))
         Dim json As String = resp.GetUTF8String
         Dim target As IDelegate = json.LoadJSON(Of IDelegate)
 
@@ -250,15 +218,7 @@ Public Class TaskBuilder : Implements ITaskDriver
     ''' <param name="stream"></param>
     ''' <returns></returns>
     Private Function FromStream(stream As ObjectStream) As Object
-        Dim type As Type = stream.type.GetType(
-            knownFirst:=True,
-            searchPath:={stream.type.assembly}
-        )
-
-#If NETCOREAPP Then
-        Call deps.TryHandleNetCore5AssemblyBugs(
-            package:=type, external_libloc:=Nothing)
-#End If
+        Dim type As Type = AssemblyProbe.ResolveType(stream.type, libPath:=options.LibPath)
 
         Using buf As MemoryStream = stream.openMemoryBuffer
             Return emit.handleCreate(buf, type, stream.method)
@@ -272,10 +232,7 @@ Public Class TaskBuilder : Implements ITaskDriver
     ''' <returns></returns>
     Private Function GetArgumentValue(i As Integer) As Object
         Dim request As New RequestStream(IPCSocket.Protocol, Protocols.GetArgumentByIndex, BitConverter.GetBytes(i))
-        Dim resp = New TcpRequest(masterHost, masterPort) _
-            .SetTimeOut(timespan:=TimeSpan.FromSeconds(timeout_sec)) _
-            .SetVerbose(verbose_echo) _
-            .SendMessage(request)
+        Dim resp As RequestStream = SendMessage(request)
         Dim stream As New ObjectStream(resp.ChunkBuffer)
 
         If stream.IsNothing Then
@@ -297,7 +254,7 @@ Public Class TaskBuilder : Implements ITaskDriver
     End Function
 
     Private Sub PostFinished(result As Object, protocol As Protocols)
-        Dim socket As SocketRef = SocketRef.WriteBuffer(result, emit)
+        Dim socket As SocketRef = SocketRef.WriteBuffer(result, emit, inline:=options.IsInlinePayload, maxInlineBytes:=options.MaxInlineBytes)
 
         Using buf As ObjectStream = emit.handleSerialize(socket)
             Dim request As New RequestStream(
@@ -314,10 +271,7 @@ Public Class TaskBuilder : Implements ITaskDriver
                 End If
             End If
 
-            Call New TcpRequest(masterHost, masterPort) _
-                .SetTimeOut(timespan:=TimeSpan.FromSeconds(timeout_sec)) _
-                .SetVerbose(verbose_echo) _
-                .SendMessage(request)
+            Call SendMessage(request)
         End Using
     End Sub
 End Class

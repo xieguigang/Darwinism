@@ -165,7 +165,11 @@ Namespace IpcStream
         End Class
 
         Public Function GetUnderlyingType() As Type
-            Return type.GetType(knownFirst:=True)
+            If type Is Nothing Then
+                Return Nothing
+            End If
+
+            Return AssemblyProbe.ResolveType(type)
         End Function
 
         Public Function openMemoryBuffer() As MemoryStream

@@ -114,7 +114,10 @@ Public Class IDelegate
     End Function
 
     Private Function provideType() As Type
-        Return type.GetType(knownFirst:=True, searchPath:={filepath})
+        ' the filepath value may be a absolute file path of the master node which
+        ' is not visible on the current slave machine, so the assembly module 
+        ' should be probed from the local machine directories instead.
+        Return AssemblyProbe.ResolveType(type, filepath)
     End Function
 
     ''' <summary>
@@ -125,8 +128,7 @@ Public Class IDelegate
         Dim type As Type = provideType()
 
 #If NETCOREAPP Then
-        Call deps.TryHandleNetCore5AssemblyBugs(
-            package:=type, external_libloc:=Nothing)
+        Call AssemblyProbe.HandleDependency(type.Assembly, filepath)
 #End If
 
         If Not VBLanguage.IsValidVBSymbolName(name) Then
