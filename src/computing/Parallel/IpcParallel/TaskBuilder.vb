@@ -2,6 +2,7 @@
 Imports System.Reflection
 Imports System.Runtime.InteropServices
 Imports Darwinism.HPC.Parallel.IpcStream
+Imports Microsoft.VisualBasic.ComponentModel
 Imports Microsoft.VisualBasic.Language
 Imports Microsoft.VisualBasic.MIME.application.json
 Imports Microsoft.VisualBasic.Parallel

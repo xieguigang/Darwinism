@@ -208,7 +208,7 @@ Public Class SlaveTask
         Call socket.Stop()
 
         If Not host.handleSetResult Then
-            lastError = $"slave exit code: {stdout}, socket error: {socket.GetLastError}"
+            lastError = $"socket exit code: {socket.socketExitCode}, socket error: {socket.GetLastError}, slave echo: {stdout}"
 
             If options.Verbose Then
                 Call VBDebugger.EchoLine($"[{Me.GetHashCode}/{hostIndex.ToHexString}] socket have non-ZERO exit status({socket.socketExitCode}), retry...")
@@ -236,7 +236,7 @@ Public Class SlaveTask
         Dim target As New IDelegate(entry)
         Dim hostIndex As Integer
 
-        host = createDispatcher(target, parameters)
+        host = createDispatcher(target, entry.Method.ReturnType, parameters)
         hostIndex = host.GetHashCode
 
         Dim commandlineArgvs As String = If(
