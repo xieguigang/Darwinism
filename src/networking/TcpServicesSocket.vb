@@ -315,7 +315,11 @@ Namespace Tcp
             End Try
 
             For Each buf As Byte() In requests
-                Call handleFrame(e.IpPort, buf)
+                ' the response data of a binary protocol request should be wrapped
+                ' inside a protocol frame, so that the client socket is able to 
+                ' know the total size of the response data and then accumulate the
+                ' data segments until the response data is received completely.
+                Call handleFrame(e.IpPort, buf, framed:=FrameCodec.IsValidHeader(buf))
             Next
 
             If Not KeepsAlive Then
@@ -325,17 +329,30 @@ Namespace Tcp
             End If
         End Sub
 
-        Private Sub handleFrame(ipPort As String, buf As Byte())
+        Private Sub handleFrame(ipPort As String, buf As Byte(), framed As Boolean)
             Dim request As New RequestStream(buf)
             Dim remote As TcpEndPoint = New IPEndPoint(ipPort)
 
             Using payload As New MemoryStream
+                If framed Then
+                    ' reserve the space for the response frame header
+                    Call payload.Write(New Byte(FrameCodec.HeaderBytes - 1) {}, Scan0, FrameCodec.HeaderBytes)
+                End If
+
                 ' received data, then processing the request 
                 ' finally send the response data to clinet
                 Call HandleRequest(remote, payload, request)
 
                 If payload.Length = 0 Then
                     Return
+                End If
+
+                If framed Then
+                    Dim size As Long = payload.Length - FrameCodec.HeaderBytes
+
+                    ' write the response frame header
+                    Call payload.Seek(Scan0, SeekOrigin.Begin)
+                    Call FrameCodec.WriteHeader(payload, request.ProtocolCategory, request.Protocol, size)
                 End If
 
                 Call payload.Seek(Scan0, SeekOrigin.Begin)

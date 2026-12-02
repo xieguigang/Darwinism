@@ -203,6 +203,42 @@ Namespace Protocols
         End Function
 
         ''' <summary>
+        ''' write the frame header to the target stream, this function will not 
+        ''' write the payload data.
+        ''' </summary>
+        ''' <param name="stream"></param>
+        ''' <param name="protocolCategory"></param>
+        ''' <param name="protocol"></param>
+        ''' <param name="payloadLength"></param>
+        Public Shared Sub WriteHeader(stream As Stream,
+                                      protocolCategory As Long,
+                                      protocol As Long,
+                                      payloadLength As Long)
+            Dim header As Byte() = New Byte(HeaderBytes - 1) {}
+
+            Call Array.ConstrainedCopy(BitConverter.GetBytes(protocolCategory), Scan0, header, ProtocolCategoryOffset, 8)
+            header(8) = BitwiseFlag
+            Call Array.ConstrainedCopy(BitConverter.GetBytes(protocol), Scan0, header, ProtocolOffset, 8)
+            header(17) = BitwiseFlag
+            Call Array.ConstrainedCopy(BitConverter.GetBytes(payloadLength), Scan0, header, BufferLengthOffset, 8)
+
+            Call stream.Write(header, Scan0, HeaderBytes)
+        End Sub
+
+        ''' <summary>
+        ''' write the payload data to the target stream and then flush the stream.
+        ''' </summary>
+        ''' <param name="stream"></param>
+        ''' <param name="payload"></param>
+        Public Shared Sub WritePayload(stream As Stream, payload As Byte())
+            If Not payload.IsNullOrEmpty Then
+                Call stream.Write(payload, Scan0, payload.Length)
+            End If
+
+            Call stream.Flush()
+        End Sub
+
+        ''' <summary>
         ''' creates a frame from the given header meta data and payload data.
         ''' </summary>
         ''' <param name="protocolCategory"></param>

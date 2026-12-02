@@ -84,5 +84,20 @@ Namespace IpcStream
                 .Select(Function(a) a.ToString) _
                 .JoinBy(vbCrLf)
         End Sub
+
+        ''' <summary>
+        ''' creates a generic ipc channel error.
+        ''' </summary>
+        ''' <param name="message"></param>
+        ''' <param name="inner"></param>
+        Sub New(message As String, Optional inner As Exception = Nothing)
+            Call MyBase.New(message, inner)
+
+            If inner Is Nothing Then
+                _stackTrace = message
+            Else
+                _stackTrace = inner.StackTrace
+            End If
+        End Sub
     End Class
 End Namespace
