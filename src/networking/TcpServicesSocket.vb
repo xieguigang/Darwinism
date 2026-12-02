@@ -233,6 +233,13 @@ Namespace Tcp
             _socket.Settings.AcceptInvalidCertificates = True
             _socket.Settings.NoDelay = True
             _socket.Settings.StreamBufferSize = App.BufferSize
+
+            ' 20260110 the data segments of a large data package frame must be
+            ' handled in the received order, or the frame cannot be rebuilt 
+            ' from the segments correctly. the async data received event will 
+            ' dispatch the data segments in different thread pool threads.
+            _socket.Settings.UseAsyncDataReceivedEvents = False
+
             _socket.Start()
 
             If Verbose Then

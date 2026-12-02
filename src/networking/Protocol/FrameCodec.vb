@@ -1,5 +1,6 @@
 Imports System.IO
 Imports System.Runtime.CompilerServices
+Imports System.Text
 
 Namespace Protocols
 
@@ -122,15 +123,31 @@ Namespace Protocols
         Public Shared Function ReadFrame(stream As Stream,
                                          cancel As Func(Of Boolean),
                                          Optional maxFrameSize As Long = DefaultMaxFrameSize) As Byte()
-            Dim header As Byte() = ReadExactly(stream, HeaderBytes, cancel)
+            Return ReadFrame(stream, cancel, maxFrameSize, Nothing)
+        End Function
+
+        ''' <summary>
+        ''' read a complete frame from the target stream.
+        ''' </summary>
+        ''' <param name="stream"></param>
+        ''' <param name="cancel">an optional flag object for abort the blocking read loop.</param>
+        ''' <param name="maxFrameSize"></param>
+        ''' <param name="log">
+        ''' an optional handler for the discarded non-frame data. the slave process
+        ''' may print some text log data to the standard output before the protocol
+        ''' frame data is written, so the frame header should be resynced from the
+        ''' stream by skipping such text data.
+        ''' </param>
+        ''' <returns></returns>
+        Public Shared Function ReadFrame(stream As Stream,
+                                         cancel As Func(Of Boolean),
+                                         maxFrameSize As Long,
+                                         log As Action(Of String)) As Byte()
+            Dim header As Byte() = readHeader(stream, cancel, maxFrameSize, log)
 
             If header.IsNullOrEmpty Then
                 ' the stream is reached its end
                 Return Nothing
-            End If
-
-            If header.Length < HeaderBytes Then
-                Throw New InvalidDataException($"incomplete frame header: receive {header.Length} bytes but {HeaderBytes} bytes is required!")
             End If
 
             Dim size As Long = FrameLength(header, Scan0, maxFrameSize)
@@ -158,6 +175,64 @@ Namespace Protocols
             Call Array.ConstrainedCopy(body, Scan0, frame, HeaderBytes, body.Length)
 
             Return frame
+        End Function
+
+        ''' <summary>
+        ''' read the frame header from the target stream, and skip the text log data
+        ''' which is written before the protocol frame data.
+        ''' </summary>
+        ''' <param name="stream"></param>
+        ''' <param name="cancel"></param>
+        ''' <param name="maxFrameSize"></param>
+        ''' <param name="log"></param>
+        ''' <returns>returns nothing if the stream is reached its end.</returns>
+        Private Shared Function readHeader(stream As Stream,
+                                           cancel As Func(Of Boolean),
+                                           maxFrameSize As Long,
+                                           log As Action(Of String)) As Byte()
+            Dim header As Byte() = ReadExactly(stream, HeaderBytes, cancel)
+
+            If header.IsNullOrEmpty OrElse header.Length < HeaderBytes Then
+                Return Nothing
+            End If
+
+            If IsValidHeader(header) AndAlso FrameLength(header, Scan0, maxFrameSize) >= 0 Then
+                Return header
+            End If
+
+            ' resync the frame header: skip the non-frame data byte by byte until
+            ' a valid frame header is found
+            Dim discarded As New StringBuilder
+            Dim nextByte As Byte()
+
+            Dim trace As Action =
+                Sub()
+                    If log IsNot Nothing AndAlso discarded.Length > 0 Then
+                        Call log($"discarded {discarded.Length} bytes of the non frame data: {discarded.ToString}")
+                    End If
+                End Sub
+
+            Do
+                Call discarded.Append(ChrW(header(Scan0)))
+                Call Array.ConstrainedCopy(header, 1, header, Scan0, HeaderBytes - 1)
+
+                If discarded.Length > 512 Then
+                    Call discarded.Remove(0, discarded.Length - 512)
+                End If
+
+                nextByte = ReadExactly(stream, 1, cancel)
+
+                If nextByte.IsNullOrEmpty Then
+                    Call trace()
+                    Return Nothing
+                End If
+
+                header(HeaderBytes - 1) = nextByte(Scan0)
+            Loop Until IsValidHeader(header) AndAlso FrameLength(header, Scan0, maxFrameSize) >= 0
+
+            Call trace()
+
+            Return header
         End Function
 
         ''' <summary>

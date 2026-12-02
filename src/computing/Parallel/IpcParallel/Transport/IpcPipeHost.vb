@@ -187,11 +187,24 @@ Public Class IpcPipeHost : Implements IDisposable
     ''' <param name="host"></param>
     ''' <returns></returns>
     Public Function Run(host As ParallelTaskHost) As Integer
+        If _verbose Then
+            Call logError($"start listen the stdio pipe channel for the slave process...")
+        End If
+
+        If _output Is Nothing Then
+            Return -1
+        End If
+
         Do While Not disposedValue
             Dim frame As Byte()
 
             Try
-                frame = FrameCodec.ReadFrame(_output)
+                frame = FrameCodec.ReadFrame(
+                    stream:=_output,
+                    cancel:=Nothing,
+                    maxFrameSize:=FrameCodec.DefaultMaxFrameSize,
+                    log:=If(_verbose, AddressOf logDiscarded, Nothing)
+                )
             Catch ex As Exception
                 If _verbose Then
                     Call VBDebugger.EchoLine($"[ipc-pipe] read request frame error: {ex.Message}")
@@ -244,6 +257,10 @@ Public Class IpcPipeHost : Implements IDisposable
     End Sub
 
     Private Sub logError(msg As String)
+        Call VBDebugger.EchoLine($"[ipc-pipe:{ChildId}] {msg}")
+    End Sub
+
+    Private Sub logDiscarded(msg As String)
         Call VBDebugger.EchoLine($"[ipc-pipe:{ChildId}] {msg}")
     End Sub
 

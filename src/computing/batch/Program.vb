@@ -84,14 +84,20 @@ Module Program
     <Usage("--port <port_number> [--ipc <pipe|socket, default=auto> --master <master_node_ipaddress, default=""localhost""> --timeout <default=15> --libpath <assembly_dir> --inline --verbose]")>
     <Description("run a parallel computing task which is dispatched by the master node. the stdio pipe transport is used by default for the local machine.")>
     Public Function runParallel(args As CommandLine) As Integer
-        Dim port As Integer = args <= "--port"
+        ' the ``--port`` parameter is optional now: the stdio pipe transport
+        ' mode is used when this parameter is not provided
+        Dim port As Integer = Val(args("--port"))
         Dim master As String = args("--master") Or "localhost"
-        Dim timeout As Double = args("--timeout") Or 15.0
+        Dim timeout As Double = Val(args("--timeout"))
         Dim verbose As Boolean = args("--verbose")
         Dim libpath As String = args("--libpath")
 
         If libpath.StringEmpty Then
             libpath = Nothing
+        End If
+
+        If timeout <= 0 Then
+            timeout = 15.0
         End If
 
         Dim transport As TransportKind = IpcOptions.ParseTransport(args("--ipc"))

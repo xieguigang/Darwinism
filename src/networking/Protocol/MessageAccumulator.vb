@@ -1,6 +1,7 @@
 Imports System.Collections.Generic
 Imports System.IO
 Imports System.Runtime.CompilerServices
+Imports System.Text
 
 Namespace Protocols
 
@@ -62,6 +63,16 @@ Namespace Protocols
                 Return frames.Count
             End Get
         End Property
+
+        ''' <summary>
+        ''' an optional handler for the discarded data which is not a protocol frame.
+        ''' 
+        ''' the slave process may print some text log data to the standard output
+        ''' before the protocol frame data is written (example as the commandline 
+        ''' help banner), this handler is used for record such diagnostic messages.
+        ''' </summary>
+        ''' <returns></returns>
+        Public Property Log As Action(Of String) = Nothing
 
         Sub New(Optional maxFrameSize As Long = FrameCodec.DefaultMaxFrameSize)
             _maxFrameSize = If(maxFrameSize <= 0, FrameCodec.DefaultMaxFrameSize, maxFrameSize)
@@ -162,9 +173,24 @@ Namespace Protocols
             Do While PendingBytes >= FrameCodec.HeaderBytes
                 If pendingFrameSize < 0 Then
                     If Not FrameCodec.IsValidHeader(buffer, head) Then
-                        Throw New InvalidDataException($"invalid frame header: the protocol flag byte at " &
-                            $"offset {head + 8} and {head + 17} should be 0xFF, but the current value is " &
-                            $"{buffer(head + 8)} and {buffer(head + 17)}!")
+                        Dim discarded As String = Nothing
+                        Dim skipped As Integer = resync(discarded)
+
+                        If skipped > 0 AndAlso Log IsNot Nothing Then
+                            Call Me.Log.Invoke($"discarded {skipped} bytes of the non frame data: {discarded}")
+                        End If
+
+                        If skipped <= 0 Then
+                            Throw New InvalidDataException($"invalid frame header: the protocol flag byte at " &
+                                $"offset {head + 8} and {head + 17} should be 0xFF, but the current value is " &
+                                $"{buffer(head + 8)} and {buffer(head + 17)}!")
+                        End If
+
+                        If PendingBytes < FrameCodec.HeaderBytes Then
+                            Exit Do
+                        End If
+
+                        Continue Do
                     End If
 
                     pendingFrameSize = FrameCodec.FrameLength(buffer, head, MaxFrameSize)
@@ -202,6 +228,66 @@ Namespace Protocols
                 tail = residual
             End If
         End Sub
+
+        ''' <summary>
+        ''' try to find the next valid frame header inside the internal buffer.
+        ''' 
+        ''' this function is required by the stdio pipe transport: the slave process
+        ''' may print some text log data to the standard output before the protocol
+        ''' frame data is written.
+        ''' </summary>
+        ''' <param name="discarded">the text preview of the discarded data</param>
+        ''' <returns>the number of the bytes which is discarded from the internal buffer.</returns>
+        Private Function resync(ByRef discarded As String) As Integer
+            Dim last As Integer = tail - FrameCodec.HeaderBytes
+
+            For i As Integer = (head + 1) To last
+                If FrameCodec.IsValidHeader(buffer, i) Then
+                    If FrameCodec.FrameLength(buffer, i, MaxFrameSize) >= 0 Then
+                        Dim skipped As Integer = i - head
+
+                        discarded = preview(head, skipped)
+                        head = i
+                        pendingFrameSize = -1
+
+                        Return skipped
+                    End If
+                End If
+            Next
+
+            ' no valid frame header is found, then discard all of the buffered 
+            ' data but keep the last few bytes for the possible splitted header
+            Dim keep As Integer = System.Math.Min(PendingBytes, FrameCodec.HeaderBytes - 1)
+            Dim skipAll As Integer = PendingBytes - keep
+
+            discarded = preview(head, skipAll)
+
+            If keep > 0 Then
+                Call Array.ConstrainedCopy(buffer, tail - keep, buffer, Scan0, keep)
+            End If
+
+            head = 0
+            tail = keep
+            pendingFrameSize = -1
+
+            Return skipAll
+        End Function
+
+        Private Function preview(offset As Integer, count As Integer) As String
+            If count <= 0 Then
+                Return ""
+            End If
+
+            count = System.Math.Min(count, 512)
+
+            Dim text As String = Encoding.UTF8.GetString(buffer, offset, count)
+
+            Return text _
+                .Replace(vbCr, " ") _
+                .Replace(vbLf, " ") _
+                .Replace(vbTab, " ") _
+                .Trim
+        End Function
 
         Private Sub ensureCapacity(appends As Integer)
             Dim requires As Integer = tail + appends

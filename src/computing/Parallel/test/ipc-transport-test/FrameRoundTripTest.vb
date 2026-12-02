@@ -98,10 +98,8 @@ Public Module FrameRoundTripTest
         Dim payload As Byte() = PayloadData.Random(PAYLOAD_SIZE, seed:=4).data
         Dim port As Integer = GetFreePort()
         Dim server As New TcpServicesSocket(AddressOf echoHandler, port,
-            exceptionHandler:=AddressOf printError,
-            debug:=True) With {
-            .KeepsAlive = False,
-            .Verbose = True
+            exceptionHandler:=AddressOf printError) With {
+            .KeepsAlive = False
         }
         Dim runner As New Thread(Sub() Call server.Run) With {
             .IsBackground = True,
@@ -117,7 +115,6 @@ Public Module FrameRoundTripTest
             Dim request As New RequestStream(protocolCategory:=9999, protocol:=100, buffer:=payload)
             Dim response As RequestStream = New TcpRequest("127.0.0.1", port) _
                 .SetTimeOut(TimeSpan.FromSeconds(120)) _
-                .SetVerbose(True) _
                 .SendMessage(request)
 
             Call watch.Stop()
@@ -154,8 +151,6 @@ Public Module FrameRoundTripTest
     End Sub
 
     Private Function echoHandler(request As RequestStream, remote As IPEndPoint) As BufferPipe
-        Call Console.WriteLine($"[server] echo request: protocol={request.Protocol}, size={request.ChunkBuffer.Length}")
-
         Return New DataPipe(request.ChunkBuffer)
     End Function
 
